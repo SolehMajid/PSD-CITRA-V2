@@ -2,15 +2,20 @@ import base64
 import binascii
 import io
 import json
+import secrets
+import shutil
 import socket
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 import numpy as np
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 from PIL import Image, ImageOps
 
 
@@ -37,6 +42,9 @@ _model_bundle = None
 _model_lock = threading.Lock()
 _esp32_led_lock = threading.Lock()
 _last_esp32_led_states = {}
+_mobile_sessions_lock = threading.Lock()
+_mobile_sessions = {}
+MOBILE_SESSION_TTL_SECONDS = 3600
 
 
 def _get_model_bundle():
@@ -336,6 +344,208 @@ def index():
     return render_template("index.html")
 
 
+def _cleanup_mobile_sessions_locked(now):
+    expired = [
+        sid
+        for sid, data in _mobile_sessions.items()
+        if now - data.get("updated_at", 0) > MOBILE_SESSION_TTL_SECONDS
+    ]
+    for sid in expired:
+        _mobile_sessions.pop(sid, None)
+
+
+def _get_or_create_mobile_session(session_id):
+    now = time.time()
+    with _mobile_sessions_lock:
+        _cleanup_mobile_sessions_locked(now)
+        session = _mobile_sessions.get(session_id)
+        if session is None:
+            session = {
+                "created_at": now,
+                "updated_at": now,
+                "connected": False,
+                "frame_seq": 0,
+                "latest": None,
+            }
+            _mobile_sessions[session_id] = session
+        return session
+
+
+def _build_mobile_base_url():
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip()
+    scheme = forwarded_proto or request.scheme or "http"
+    forwarded_host = request.headers.get("X-Forwarded-Host", "").split(",")[0].strip()
+    host = forwarded_host or request.host
+
+    parsed = urlsplit(f"{scheme}://{host}")
+    hostname = (parsed.hostname or "").lower()
+    port = parsed.port
+    local_ips = _local_ipv4_addresses()
+
+    if hostname in ("127.0.0.1", "localhost", "::1") and local_ips:
+        lan_ip = local_ips[0]
+        if port and not (
+            (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+        ):
+            host = f"{lan_ip}:{port}"
+        else:
+            host = lan_ip
+
+    return f"{scheme}://{host}", scheme == "https", local_ips
+
+
+@app.post("/mobile-cam/session")
+def create_mobile_cam_session():
+    session_id = secrets.token_urlsafe(6).replace("-", "").replace("_", "")[:8]
+    _get_or_create_mobile_session(session_id)
+    base_url, is_https, local_ips = _build_mobile_base_url()
+    mobile_url = f"{base_url}/mobile-cam/{session_id}"
+    return jsonify(
+        status="success",
+        session_id=session_id,
+        mobile_url=mobile_url,
+        is_https=is_https,
+        local_ips=local_ips,
+    )
+
+
+@app.get("/mobile-cam/qr.png")
+def mobile_cam_qr_png():
+    target_url = request.args.get("url", "").strip()
+    if not target_url or len(target_url) > 512:
+        return jsonify(status="error", error="Parameter 'url' tidak valid."), 400
+    try:
+        import qrcode
+    except ImportError:
+        return jsonify(
+            status="error",
+            error="Library 'qrcode' belum terpasang. Jalankan: pip install qrcode",
+        ), 501
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(target_url)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    return Response(
+        buffer.getvalue(),
+        mimetype="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/mobile-cam/<session_id>")
+def mobile_cam_page(session_id):
+    if not session_id or len(session_id) > 32 or not session_id.isalnum():
+        return "Sesi kamera HP tidak valid.", 400
+    now = time.time()
+    with _mobile_sessions_lock:
+        _cleanup_mobile_sessions_locked(now)
+        session = _mobile_sessions.get(session_id)
+        if session is None:
+            session = {
+                "created_at": now,
+                "updated_at": now,
+                "connected": True,
+                "frame_seq": 0,
+                "latest": None,
+            }
+            _mobile_sessions[session_id] = session
+        else:
+            session["connected"] = True
+            session["updated_at"] = now
+    return render_template("mobile_cam.html", session_id=session_id)
+
+
+@app.post("/mobile-cam/<session_id>/frame")
+def mobile_cam_upload_frame(session_id):
+    if not session_id or len(session_id) > 32 or not session_id.isalnum():
+        return jsonify(status="error", error="ID sesi tidak valid."), 400
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "image" not in payload:
+        return jsonify(
+            status="error", error="Payload JSON harus memiliki field 'image'."
+        ), 400
+
+    try:
+        rgb_image = _decode_image_data_uri(payload["image"])
+    except ValueError as exc:
+        return jsonify(status="error", error=str(exc)), 400
+
+    try:
+        class_probabilities = _predict_rgb_image(rgb_image)
+    except FileNotFoundError as exc:
+        return jsonify(status="error", error=str(exc)), 503
+    except Exception as exc:
+        return jsonify(status="error", error=f"Gagal memproses prediksi: {exc}"), 500
+
+    now = time.time()
+    with _mobile_sessions_lock:
+        _cleanup_mobile_sessions_locked(now)
+        session = _mobile_sessions.get(session_id)
+        if session is None:
+            session = {
+                "created_at": now,
+                "updated_at": now,
+                "connected": True,
+                "frame_seq": 0,
+                "latest": None,
+            }
+            _mobile_sessions[session_id] = session
+        session["connected"] = True
+        session["updated_at"] = now
+        session["frame_seq"] += 1
+        frame_seq = session["frame_seq"]
+        session["latest"] = {
+            "image": payload["image"],
+            "prob_berantakan": class_probabilities["berantakan"],
+            "prob_rapi": class_probabilities["rapi"],
+            "timestamp": now,
+        }
+
+    return jsonify(
+        status="success",
+        frame_seq=frame_seq,
+        prob_berantakan=class_probabilities["berantakan"],
+        prob_rapi=class_probabilities["rapi"],
+    )
+
+
+@app.get("/mobile-cam/<session_id>/latest")
+def mobile_cam_latest(session_id):
+    if not session_id or len(session_id) > 32 or not session_id.isalnum():
+        return jsonify(status="error", error="ID sesi tidak valid."), 400
+
+    try:
+        after_seq = int(request.args.get("after", "0"))
+    except ValueError:
+        after_seq = 0
+
+    with _mobile_sessions_lock:
+        session = _mobile_sessions.get(session_id)
+        if session is None:
+            return jsonify(status="error", error="Sesi kamera HP tidak ditemukan."), 404
+        connected = bool(session["connected"])
+        frame_seq = int(session["frame_seq"])
+        has_update = frame_seq > after_seq and session["latest"] is not None
+        latest = dict(session["latest"]) if has_update else None
+
+    return jsonify(
+        status="success",
+        connected=connected,
+        frame_seq=frame_seq,
+        has_update=has_update,
+        latest=latest,
+    )
+
+
 @app.get("/esp32/discover")
 def discover_esp32():
     try:
@@ -474,7 +684,11 @@ def capture_predict_esp32():
 
 @app.errorhandler(404)
 def handle_not_found(exc):
-    if request.path.startswith("/esp32/") or request.path == "/predict":
+    if (
+        request.path.startswith("/esp32/")
+        or request.path == "/predict"
+        or request.path.startswith("/mobile-cam/")
+    ):
         return jsonify(
             status="error",
             error=f"Endpoint {request.path} tidak ditemukan.",
@@ -484,7 +698,11 @@ def handle_not_found(exc):
 
 @app.errorhandler(Exception)
 def handle_unexpected_error(exc):
-    if request.path.startswith("/esp32/") or request.path == "/predict":
+    if (
+        request.path.startswith("/esp32/")
+        or request.path == "/predict"
+        or request.path.startswith("/mobile-cam/")
+    ):
         return jsonify(
             status="error",
             error=f"Kesalahan internal server: {exc}",
@@ -503,18 +721,72 @@ def _is_port_in_use(port):
             return True
 
 
+def _ensure_local_https_cert():
+    ssl_dir = BASE_DIR / "ssl"
+    cert_path = ssl_dir / "cert.pem"
+    key_path = ssl_dir / "key.pem"
+    if cert_path.is_file() and key_path.is_file():
+        return str(cert_path), str(key_path)
+
+    candidates = []
+    which_openssl = shutil.which("openssl")
+    if which_openssl:
+        candidates.append(Path(which_openssl))
+    git_openssl = Path(r"C:\Program Files\Git\usr\bin\openssl.exe")
+    if git_openssl.is_file() and git_openssl not in candidates:
+        candidates.append(git_openssl)
+
+    ssl_dir.mkdir(parents=True, exist_ok=True)
+    for openssl_bin in candidates:
+        cmd = [
+            str(openssl_bin),
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+            "-days",
+            "365",
+            "-nodes",
+            "-subj",
+            "/CN=ShoeSense-Local",
+        ]
+        for cfg_candidate in (
+            openssl_bin.parent / "openssl.cnf",
+            openssl_bin.parent.parent / "conf" / "openssl.cnf",
+            openssl_bin.parent.parent / "ssl" / "openssl.cnf",
+        ):
+            if cfg_candidate.is_file():
+                cmd.extend(["-config", str(cfg_candidate)])
+                break
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode == 0 and cert_path.is_file() and key_path.is_file():
+            return str(cert_path), str(key_path)
+    return "adhoc"
+
+
 if __name__ == "__main__":
+    use_https = "--https" in sys.argv[1:]
     selected_port = 5000
     if _is_port_in_use(selected_port):
         for candidate_port in range(5050, 5060):
             if not _is_port_in_use(candidate_port):
                 selected_port = candidate_port
                 break
+        scheme = "https" if use_https else "http"
         print("=" * 68)
         print("PERINGATAN: Port 5000 masih dipakai proses Python/server lama!")
-        print(f"Server baru dijalankan di: http://127.0.0.1:{selected_port}")
+        print(f"Server baru dijalankan di: {scheme}://127.0.0.1:{selected_port}")
         print("Atau hentikan proses lama dengan: taskkill /F /IM python.exe")
         print("=" * 68)
     else:
-        print("Server ShoeSense ESP32-CAM berjalan di: http://127.0.0.1:5000")
-    app.run(host="0.0.0.0", port=selected_port, threaded=True)
+        scheme = "https" if use_https else "http"
+        print(f"Server ShoeSense ESP32-CAM berjalan di: {scheme}://127.0.0.1:5000")
+
+    run_kwargs = {"host": "0.0.0.0", "port": selected_port, "threaded": True}
+    if use_https:
+        run_kwargs["ssl_context"] = _ensure_local_https_cert()
+    app.run(**run_kwargs)

@@ -207,7 +207,60 @@
     }
     .led-actions { display: flex; gap: 6px; }
     .led-actions button { min-height: 32px; padding: 0 10px; font-size: .76rem; border-radius: 8px; }
-    .threshold-card, .alt-card { padding: 18px 20px; }
+    .threshold-card, .alt-card, .qr-card { padding: 18px 20px; }
+    .qr-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .qr-head .section-heading { margin: 0; }
+    .qr-card p { margin: 0 0 12px; color: #9ea9c2; font-size: .82rem; line-height: 1.5; }
+    .qr-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .qr-actions button { min-height: 40px; padding: 0 10px; font-size: .8rem; }
+    .qr-panel {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255,255,255,.09);
+      display: grid;
+      gap: 10px;
+    }
+    .qr-panel[hidden] { display: none; }
+    .qr-box {
+      display: grid;
+      place-items: center;
+      padding: 12px;
+      border-radius: 14px;
+      background: #ffffff;
+      width: fit-content;
+      margin: 0 auto;
+    }
+    .qr-box img {
+      display: block;
+      width: 184px;
+      height: 184px;
+      object-fit: contain;
+    }
+    .qr-url-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 6px;
+    }
+    .qr-url-input {
+      width: 100%;
+      min-height: 36px;
+      padding: 0 10px;
+      border: 1px solid #34415d;
+      border-radius: 9px;
+      background: #080d18;
+      color: #d7e2ff;
+      font: inherit;
+      font-size: .76rem;
+    }
+    .qr-url-row button { min-height: 36px; padding: 0 10px; font-size: .76rem; border-radius: 9px; }
+    .qr-hint { margin: 0; color: #8995ad; font-size: .74rem; line-height: 1.45; }
     .section-heading { margin: 0 0 8px; font-size: 1rem; }
     .threshold-row { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px; color: #b7c1d6; font-size: .87rem; }
     input[type="range"] { width: 100%; accent-color: #718bff; }
@@ -315,6 +368,28 @@
           <label class="upload-button" for="photoInput">Pilih Foto dari Perangkat</label>
           <input id="photoInput" type="file" accept="image/*">
           <div id="uploadName">Belum ada foto dipilih</div>
+        </section>
+
+        <section class="card qr-card" aria-label="Kamera HP via QR Code">
+          <div class="qr-head">
+            <h2 class="section-heading">Kamera HP via QR</h2>
+            <span class="conn-pill" id="mobileQrBadge">Nonaktif</span>
+          </div>
+          <p>Scan QR dari HP untuk memakai kamera HP langsung lewat server (lokal / server kampus) tanpa aplikasi tambahan.</p>
+          <div class="qr-actions">
+            <button class="primary" id="startMobileQrButton" type="button">Buat QR Kamera</button>
+            <button class="secondary" id="stopMobileQrButton" type="button" disabled>Hentikan</button>
+          </div>
+          <div class="qr-panel" id="mobileQrPanel" hidden>
+            <div class="qr-box">
+              <img id="mobileQrImage" alt="QR Code akses kamera HP">
+            </div>
+            <div class="qr-url-row">
+              <input class="qr-url-input" id="mobileQrUrl" type="text" readonly aria-label="Tautan kamera HP">
+              <button class="secondary" id="copyMobileQrUrlButton" type="button">Salin</button>
+            </div>
+            <p class="qr-hint" id="mobileQrHint">Scan QR dengan kamera HP. Hasil deteksi dari HP akan otomatis tampil di layar ini.</p>
+          </div>
         </section>
       </aside>
     </div>
@@ -831,6 +906,134 @@
       image.src = objectUrl;
     });
 
+    const mobileQrBadge = document.getElementById("mobileQrBadge");
+    const startMobileQrButton = document.getElementById("startMobileQrButton");
+    const stopMobileQrButton = document.getElementById("stopMobileQrButton");
+    const mobileQrPanel = document.getElementById("mobileQrPanel");
+    const mobileQrImage = document.getElementById("mobileQrImage");
+    const mobileQrUrl = document.getElementById("mobileQrUrl");
+    const copyMobileQrUrlButton = document.getElementById("copyMobileQrUrlButton");
+    const mobileQrHint = document.getElementById("mobileQrHint");
+
+    let mobileQrSessionId = null;
+    let mobileQrLastSeq = 0;
+    let mobileQrPollTimer = null;
+    let mobileQrFallbackUsed = false;
+
+    function setMobileQrBadge(state, label) {
+      mobileQrBadge.classList.remove("connected", "error");
+      if (state === "connected") mobileQrBadge.classList.add("connected");
+      if (state === "error") mobileQrBadge.classList.add("error");
+      mobileQrBadge.textContent = label;
+    }
+
+    function showMobileCameraImage(dataUri) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = null;
+      preview.src = dataUri;
+      preview.style.display = "block";
+      camera.style.display = "none";
+      placeholder.style.display = "none";
+      frame.style.aspectRatio = "4 / 3";
+      frameLabel.textContent = "KAMERA HP (QR)";
+    }
+
+    function stopMobileQrSession(updateText = true) {
+      mobileQrSessionId = null;
+      mobileQrLastSeq = 0;
+      if (mobileQrPollTimer) window.clearTimeout(mobileQrPollTimer);
+      mobileQrPollTimer = null;
+      mobileQrPanel.hidden = true;
+      startMobileQrButton.disabled = false;
+      stopMobileQrButton.disabled = true;
+      setMobileQrBadge("idle", "Nonaktif");
+      if (updateText) {
+        message.textContent = "Sesi kamera HP (QR) dihentikan.";
+      }
+    }
+
+    async function pollMobileQrSession() {
+      if (!mobileQrSessionId) return;
+      const currentSession = mobileQrSessionId;
+      try {
+        const response = await fetch(
+          `/mobile-cam/${encodeURIComponent(currentSession)}/latest?after=${mobileQrLastSeq}`
+        );
+        const result = await parseJsonResponse(response);
+        if (mobileQrSessionId !== currentSession) return;
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "Sesi kamera HP tidak ditemukan.");
+        }
+        if (result.connected) {
+          setMobileQrBadge("connected", result.frame_seq > 0 ? `HP Live (#${result.frame_seq})` : "HP Terhubung");
+        }
+        if (result.has_update && result.latest) {
+          mobileQrLastSeq = Number(result.frame_seq) || mobileQrLastSeq;
+          if (!esp32LiveActive && !stream) {
+            if (result.latest.image) showMobileCameraImage(result.latest.image);
+            displayResult(result.latest);
+            message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR).`;
+          }
+        }
+      } catch (error) {
+        if (mobileQrSessionId !== currentSession) return;
+        setMobileQrBadge("error", "Sesi Terputus");
+      }
+      if (mobileQrSessionId === currentSession) {
+        mobileQrPollTimer = window.setTimeout(pollMobileQrSession, 500);
+      }
+    }
+
+    async function startMobileQrSession() {
+      startMobileQrButton.disabled = true;
+      setMobileQrBadge("idle", "Membuat QR…");
+      try {
+        const response = await fetch("/mobile-cam/session", { method: "POST" });
+        const result = await parseJsonResponse(response);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "Gagal membuat sesi kamera HP.");
+        }
+        mobileQrSessionId = result.session_id;
+        mobileQrLastSeq = 0;
+        mobileQrFallbackUsed = false;
+        mobileQrUrl.value = result.mobile_url;
+        mobileQrImage.src = `/mobile-cam/qr.png?url=${encodeURIComponent(result.mobile_url)}&t=${Date.now()}`;
+        mobileQrPanel.hidden = false;
+        stopMobileQrButton.disabled = false;
+        setMobileQrBadge("idle", "Menunggu HP…");
+        mobileQrHint.textContent = result.is_https
+          ? "HTTPS aktif — kamera live HP siap digunakan langsung setelah scan QR."
+          : "Mode HTTP: di HP gunakan tombol 'Ambil Foto (Kamera Bawaan)' atau jalankan server via HTTPS untuk kamera live.";
+        message.textContent = "QR Kamera HP siap. Scan QR menggunakan kamera ponsel.";
+        pollMobileQrSession();
+      } catch (error) {
+        startMobileQrButton.disabled = false;
+        setMobileQrBadge("error", "Gagal");
+        showError(error.message);
+      }
+    }
+
+    mobileQrImage.addEventListener("error", () => {
+      if (!mobileQrFallbackUsed && mobileQrUrl.value) {
+        mobileQrFallbackUsed = true;
+        mobileQrImage.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(mobileQrUrl.value)}`;
+      }
+    });
+
+    startMobileQrButton.addEventListener("click", startMobileQrSession);
+    stopMobileQrButton.addEventListener("click", () => stopMobileQrSession(true));
+    copyMobileQrUrlButton.addEventListener("click", async () => {
+      if (!mobileQrUrl.value) return;
+      try {
+        await navigator.clipboard.writeText(mobileQrUrl.value);
+        copyMobileQrUrlButton.textContent = "Tersalin";
+        window.setTimeout(() => { copyMobileQrUrlButton.textContent = "Salin"; }, 1400);
+      } catch {
+        mobileQrUrl.select();
+        document.execCommand("copy");
+      }
+    });
+
     window.addEventListener("DOMContentLoaded", () => {
       checkEsp32Status(true);
     });
@@ -838,6 +1041,7 @@
     window.addEventListener("beforeunload", () => {
       stopCamera();
       stopEsp32Live(false);
+      stopMobileQrSession(false);
       if (alarmTimer) window.clearInterval(alarmTimer);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     });

@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="theme-color" content="#0b1120">
+  <title>ShoeSense — Kamera HP</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0b1120;
+      color: #eef2ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      padding: 14px 14px 24px;
+      background:
+        radial-gradient(ellipse at 50% -10%, rgba(52, 89, 180, .30), transparent 55%),
+        #0b1120;
+      display: flex;
+      justify-content: center;
+    }
+    main {
+      width: min(100%, 520px);
+      display: grid;
+      align-content: start;
+      gap: 12px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .brand {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 750;
+      letter-spacing: -.02em;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid #34415d;
+      background: #131c31;
+      color: #b7c2da;
+      font-size: .74rem;
+      font-weight: 700;
+    }
+    .pill.live {
+      border-color: #1c7c5c;
+      background: rgba(16, 61, 47, .75);
+      color: #7ae5b9;
+    }
+    .pill.warn {
+      border-color: #b8424d;
+      background: rgba(74, 24, 32, .8);
+      color: #ff9ca4;
+    }
+    .viewer {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 3 / 4;
+      max-height: 62dvh;
+      border: 2px solid #2c3957;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #080d18;
+      display: grid;
+      place-items: center;
+    }
+    .viewer video, .viewer img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+    .viewer img { object-fit: contain; }
+    .placeholder {
+      padding: 20px;
+      text-align: center;
+      color: #93a1be;
+      font-size: .88rem;
+      line-height: 1.55;
+    }
+    .result-bar {
+      padding: 12px 14px;
+      border: 1px solid #25304a;
+      border-radius: 14px;
+      background: rgba(17, 25, 44, .92);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .result-bar.warning {
+      border-color: #c53742;
+      background: linear-gradient(145deg, #401b25, #211827);
+    }
+    .result-bar.safe {
+      border-color: #17684d;
+      background: linear-gradient(145deg, #102d28, #111b2c);
+    }
+    .result-label {
+      font-size: .92rem;
+      font-weight: 750;
+      margin: 0;
+    }
+    .result-bar.safe .result-label { color: #76e4b7; }
+    .result-bar.warning .result-label { color: #ff858d; }
+    .result-prob {
+      font-size: .84rem;
+      color: #c9d3e8;
+      white-space: nowrap;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .full { grid-column: 1 / -1; }
+    button, .capture-btn {
+      display: inline-flex;
+      min-height: 46px;
+      align-items: center;
+      justify-content: center;
+      padding: 0 14px;
+      border: 1px solid #34415d;
+      border-radius: 12px;
+      background: #19243a;
+      color: #eef2ff;
+      font: inherit;
+      font-size: .88rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .primary { border-color: #5273ef; background: #4263df; }
+    .secondary { background: #141d31; }
+    input[type="file"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+    }
+    .notice {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #4d3b1f;
+      background: rgba(58, 42, 16, .5);
+      color: #f4cb84;
+      font-size: .78rem;
+      line-height: 1.5;
+      display: none;
+    }
+    .status-text {
+      margin: 0;
+      color: #9aa7c2;
+      font-size: .78rem;
+      text-align: center;
+      min-height: 1.2em;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="topbar">
+      <h1 class="brand">Kamera HP • ShoeSense</h1>
+      <span class="pill" id="connPill">Sesi {{ session_id }}</span>
+    </div>
+
+    <p class="notice" id="httpsNotice">
+      Browser HP memblokir <strong>Kamera Live</strong> pada alamat <code>http://</code>.
+      Gunakan tombol <strong>Ambil Foto (Kamera Bawaan)</strong> di bawah, atau akses server melalui <code>https://</code> untuk mode live otomatis.
+    </p>
+
+    <div class="viewer" id="viewer">
+      <video id="video" autoplay playsinline muted></video>
+      <img id="preview" alt="Foto yang dikirim ke server">
+      <div class="placeholder" id="placeholder">
+        Klik <strong>Mulai Live Kamera</strong> untuk mengirim video langsung ke server, atau <strong>Ambil Foto</strong> untuk jepret manual.
+      </div>
+    </div>
+
+    <div class="result-bar" id="resultBar">
+      <p class="result-label" id="resultLabel">Menunggu gambar…</p>
+      <span class="result-prob" id="resultProb">—</span>
+    </div>
+
+    <div class="controls">
+      <button class="primary" id="startLiveBtn" type="button">Mulai Live Kamera</button>
+      <button class="secondary" id="stopLiveBtn" type="button" disabled>Hentikan</button>
+      <button class="secondary" id="snapOnceBtn" type="button" disabled>Kirim 1 Frame</button>
+      <button class="secondary" id="flipBtn" type="button">Ganti Kamera</button>
+      <label class="capture-btn full" id="nativeCaptureLabel" for="nativeCameraInput">
+        Ambil Foto (Kamera Bawaan HP)
+      </label>
+      <input id="nativeCameraInput" type="file" accept="image/*" capture="environment">
+    </div>
+
+    <p class="status-text" id="statusText">Terhubung ke server. Siap mengambil gambar.</p>
+  </main>
+
+  <canvas id="canvas" width="320" height="320" hidden></canvas>
+
+  <script>
+    const SESSION_ID = {{ session_id | tojson }};
+    const FRAME_ENDPOINT = `/mobile-cam/${encodeURIComponent(SESSION_ID)}/frame`;
+
+    const video = document.getElementById("video");
+    const preview = document.getElementById("preview");
+    const placeholder = document.getElementById("placeholder");
+    const connPill = document.getElementById("connPill");
+    const httpsNotice = document.getElementById("httpsNotice");
+    const resultBar = document.getElementById("resultBar");
+    const resultLabel = document.getElementById("resultLabel");
+    const resultProb = document.getElementById("resultProb");
+    const startLiveBtn = document.getElementById("startLiveBtn");
+    const stopLiveBtn = document.getElementById("stopLiveBtn");
+    const snapOnceBtn = document.getElementById("snapOnceBtn");
+    const flipBtn = document.getElementById("flipBtn");
+    const nativeCameraInput = document.getElementById("nativeCameraInput");
+    const nativeCaptureLabel = document.getElementById("nativeCaptureLabel");
+    const statusText = document.getElementById("statusText");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    let stream = null;
+    let facingMode = "environment";
+    let liveActive = false;
+    let loopTimer = null;
+    let inFlight = false;
+
+    const hasLiveCameraSupport = Boolean(
+      navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function"
+    );
+
+    if (!hasLiveCameraSupport) {
+      httpsNotice.style.display = "block";
+      startLiveBtn.disabled = true;
+      flipBtn.disabled = true;
+      nativeCaptureLabel.classList.add("primary");
+    }
+
+    function updatePredictionUI(result) {
+      const probBerantakan = Number(result.prob_berantakan);
+      const percent = Math.max(0, Math.min(100, probBerantakan * 100));
+      const isMessy = probBerantakan >= 0.5;
+      resultBar.classList.toggle("warning", isMessy);
+      resultBar.classList.toggle("safe", !isMessy);
+      resultLabel.textContent = isMessy ? "BERANTAKAN" : "RAPI";
+      resultProb.textContent = `Berantakan: ${percent.toFixed(1)}%`;
+    }
+
+    async function uploadDataUrl(dataUrl) {
+      const started = performance.now();
+      const response = await fetch(FRAME_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: dataUrl })
+      });
+      const result = await response.json();
+      if (!response.ok || result.status !== "success") {
+        throw new Error(result.error || "Gagal mengirim frame ke server.");
+      }
+      updatePredictionUI(result);
+      const ms = Math.round(performance.now() - started);
+      statusText.textContent = `Terkirim ke server (#${result.frame_seq} • ${ms} ms)`;
+      return result;
+    }
+
+    function captureVideoDataUrl() {
+      const vw = video.videoWidth || 320;
+      const vh = video.videoHeight || 240;
+      const maxDim = 360;
+      const scale = Math.min(maxDim / vw, maxDim / vh, 1);
+      canvas.width = Math.max(1, Math.round(vw * scale));
+      canvas.height = Math.max(1, Math.round(vh * scale));
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.78);
+    }
+
+    async function sendOneVideoFrame() {
+      if (inFlight || !stream || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      inFlight = true;
+      try {
+        await uploadDataUrl(captureVideoDataUrl());
+      } catch (err) {
+        statusText.textContent = "Error: " + err.message;
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    async function liveLoop() {
+      if (!liveActive) return;
+      await sendOneVideoFrame();
+      if (liveActive) {
+        loopTimer = window.setTimeout(liveLoop, 500);
+      }
+    }
+
+    function stopLive() {
+      liveActive = false;
+      if (loopTimer) window.clearTimeout(loopTimer);
+      loopTimer = null;
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+      video.style.display = "none";
+      if (preview.style.display !== "block") {
+        placeholder.style.display = "block";
+      }
+      connPill.classList.remove("live");
+      connPill.textContent = `Sesi ${SESSION_ID}`;
+      startLiveBtn.disabled = !hasLiveCameraSupport;
+      stopLiveBtn.disabled = true;
+      snapOnceBtn.disabled = true;
+    }
+
+    async function startLive() {
+      if (!hasLiveCameraSupport) {
+        httpsNotice.style.display = "block";
+        return;
+      }
+      stopLive();
+      statusText.textContent = "Membuka kamera HP…";
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          }
+        });
+        video.srcObject = stream;
+        await video.play();
+        preview.style.display = "none";
+        placeholder.style.display = "none";
+        video.style.display = "block";
+        liveActive = true;
+        connPill.classList.add("live");
+        connPill.textContent = "LIVE AKTIF";
+        startLiveBtn.disabled = true;
+        stopLiveBtn.disabled = false;
+        snapOnceBtn.disabled = false;
+        statusText.textContent = "Kamera aktif. Mengirim frame ke server…";
+        liveLoop();
+      } catch (err) {
+        stopLive();
+        statusText.textContent = "Kamera gagal dibuka: " + err.message;
+      }
+    }
+
+    function resizeFileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 480;
+            const scale = Math.min(maxDim / img.naturalWidth, maxDim / img.naturalHeight, 1);
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", 0.82));
+          };
+          img.onerror = () => reject(new Error("Gambar tidak valid."));
+          img.src = reader.result;
+        };
+        reader.onerror = () => reject(new Error("Gagal membaca file foto."));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    startLiveBtn.addEventListener("click", startLive);
+    stopLiveBtn.addEventListener("click", () => {
+      stopLive();
+      statusText.textContent = "Live kamera dihentikan.";
+    });
+    snapOnceBtn.addEventListener("click", sendOneVideoFrame);
+
+    flipBtn.addEventListener("click", async () => {
+      facingMode = facingMode === "environment" ? "user" : "environment";
+      if (liveActive) await startLive();
+    });
+
+    nativeCameraInput.addEventListener("change", async () => {
+      const file = nativeCameraInput.files && nativeCameraInput.files[0];
+      if (!file) return;
+      stopLive();
+      statusText.textContent = "Mengirim foto ke server…";
+      try {
+        const dataUrl = await resizeFileToDataUrl(file);
+        preview.src = dataUrl;
+        preview.style.display = "block";
+        video.style.display = "none";
+        placeholder.style.display = "none";
+        await uploadDataUrl(dataUrl);
+      } catch (err) {
+        statusText.textContent = "Gagal: " + err.message;
+      } finally {
+        nativeCameraInput.value = "";
+      }
+    });
+
+    window.addEventListener("beforeunload", stopLive);
+  </script>
+</body>
+</html>
