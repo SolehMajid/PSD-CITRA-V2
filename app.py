@@ -9,16 +9,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-import joblib
 import numpy as np
 from flask import Flask, jsonify, render_template, request
 from PIL import Image, ImageOps
 
-from features import EXPECTED_FEATURE_COUNT, extract_features_from_rgb
-
 
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "model" / "model_sepatu_selected_v4.pkl"
+MODEL_PATH = BASE_DIR / "model" / "model_mobilenetv2_sepatu.keras"
+META_PATH = BASE_DIR / "model" / "model_mobilenetv2_meta.json"
+DEFAULT_IMG_SIZE = (224, 224)
+DEFAULT_CLASS_NAMES = ["berantakan", "rapi"]
 ESP32_DEFAULT_URL = "http://192.168.4.1"
 ESP32_MDNS_URL = "http://shoesense-cam.local"
 ESP32_DISCOVERY_PORT = 4210
@@ -34,6 +34,7 @@ app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 _model_bundle = None
+_model_lock = threading.Lock()
 _esp32_led_lock = threading.Lock()
 _last_esp32_led_states = {}
 
@@ -41,23 +42,40 @@ _last_esp32_led_states = {}
 def _get_model_bundle():
     global _model_bundle
     if _model_bundle is None:
-        if not MODEL_PATH.is_file():
-            raise FileNotFoundError(
-                f"File model tidak ditemukan: {MODEL_PATH}"
-            )
-        bundle = joblib.load(MODEL_PATH)
-        required_keys = {"model", "label_encoder", "all_feature_columns"}
-        if not isinstance(bundle, dict) or not required_keys.issubset(bundle):
-            raise ValueError(
-                "Bundle model harus memuat 'model', 'label_encoder', "
-                "dan 'all_feature_columns'."
-            )
-        columns = bundle["all_feature_columns"]
-        if len(columns) != EXPECTED_FEATURE_COUNT:
-            raise ValueError(
-                f"Model harus memiliki {EXPECTED_FEATURE_COUNT} kolom fitur."
-            )
-        _model_bundle = bundle
+        with _model_lock:
+            if _model_bundle is None:
+                if not MODEL_PATH.is_file():
+                    raise FileNotFoundError(
+                        f"File model tidak ditemukan: {MODEL_PATH}"
+                    )
+                try:
+                    import tensorflow as tf
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "TensorFlow belum terpasang. Jalankan: pip install tensorflow"
+                    ) from exc
+
+                img_size = DEFAULT_IMG_SIZE
+                class_names = list(DEFAULT_CLASS_NAMES)
+                if META_PATH.is_file():
+                    with open(META_PATH, "r", encoding="utf-8") as meta_file:
+                        meta = json.load(meta_file)
+                    raw_size = meta.get("img_size")
+                    if (
+                        isinstance(raw_size, (list, tuple))
+                        and len(raw_size) == 2
+                    ):
+                        img_size = (int(raw_size[0]), int(raw_size[1]))
+                    raw_classes = meta.get("class_names")
+                    if isinstance(raw_classes, list) and len(raw_classes) == 2:
+                        class_names = [str(c).strip().lower() for c in raw_classes]
+
+                model = tf.keras.models.load_model(MODEL_PATH, compile=False)
+                _model_bundle = {
+                    "model": model,
+                    "img_size": img_size,
+                    "class_names": class_names,
+                }
     return _model_bundle
 
 
@@ -274,27 +292,38 @@ def _set_esp32_led(base_url, led_state):
 
 
 def _predict_rgb_image(rgb_image):
-    features = extract_features_from_rgb(rgb_image)
     bundle = _get_model_bundle()
-    columns = bundle["all_feature_columns"]
-    missing = [column for column in columns if column not in features]
-    if missing:
+    model = bundle["model"]
+    img_size = bundle["img_size"]
+    class_names = bundle["class_names"]
+
+    resized = Image.fromarray(rgb_image, mode="RGB").resize(
+        img_size, Image.Resampling.BILINEAR
+    )
+    arr = np.asarray(resized, dtype=np.float32)
+    batch = np.expand_dims(arr, axis=0)
+
+    with _model_lock:
+        raw_output = model(batch, training=False).numpy()
+
+    probs = np.asarray(raw_output, dtype=np.float64).ravel()
+    if probs.size == 1:
+        prob_class_1 = float(np.clip(probs[0], 0.0, 1.0))
+        prob_class_0 = 1.0 - prob_class_1
+        class_probabilities = {
+            class_names[0]: prob_class_0,
+            class_names[1]: prob_class_1,
+        }
+    elif probs.size == 2:
+        class_probabilities = {
+            class_names[0]: float(np.clip(probs[0], 0.0, 1.0)),
+            class_names[1]: float(np.clip(probs[1], 0.0, 1.0)),
+        }
+    else:
         raise ValueError(
-            "Kolom fitur model tidak cocok dengan ekstraktor: "
-            + ", ".join(missing)
+            f"Output model tidak valid: diharapkan 1 atau 2 probabilitas, diterima {probs.size}."
         )
 
-    feature_row = np.asarray(
-        [[features[column] for column in columns]], dtype=np.float64
-    )
-    model = bundle["model"]
-    probabilities = model.predict_proba(feature_row)[0]
-    encoded_classes = np.asarray(model.classes_, dtype=int)
-    decoded_classes = bundle["label_encoder"].inverse_transform(encoded_classes)
-    class_probabilities = {
-        str(label): float(probability)
-        for label, probability in zip(decoded_classes, probabilities)
-    }
     if "berantakan" not in class_probabilities or "rapi" not in class_probabilities:
         raise ValueError(
             "Model harus menghasilkan kelas 'berantakan' dan 'rapi'."

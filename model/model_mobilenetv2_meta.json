@@ -1,0 +1,16 @@
+{
+  "architecture": "MobileNetV2",
+  "model_file": "model_mobilenetv2_sepatu.keras",
+  "class_names": [
+    "BERANTAKAN",
+    "RAPI"
+  ],
+  "img_size": [
+    224,
+    224
+  ],
+  "threshold": 0.5,
+  "dataset_total": 207,
+  "test_accuracy": 0.9375,
+  "test_loss": 0.18292129039764404
+}
