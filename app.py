@@ -9,18 +9,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-import cv2
 import joblib
 import numpy as np
 from flask import Flask, jsonify, render_template, request
 from PIL import Image, ImageOps
-from scipy.stats import skew
-from skimage.feature import graycomatrix, graycoprops
+
+from features import EXPECTED_FEATURE_COUNT, extract_features_from_rgb
 
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "model" / "model_sepatu_selected_v4.pkl"
-EXPECTED_FEATURE_COUNT = 37
 ESP32_DEFAULT_URL = "http://192.168.4.1"
 ESP32_MDNS_URL = "http://shoesense-cam.local"
 ESP32_DISCOVERY_PORT = 4210
@@ -38,104 +36,6 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 _model_bundle = None
 _esp32_led_lock = threading.Lock()
 _last_esp32_led_states = {}
-
-
-def _channel_statistics(values):
-    values = values.astype(np.float64).ravel()
-    return {
-        "mean": float(np.mean(values)),
-        "std": float(np.std(values)),
-        "skew": float(np.nan_to_num(skew(values, bias=False))),
-    }
-
-
-def extract_features_from_rgb(rgb_arr):
-    """Extract the 37 model features from an RGB image and return them by name."""
-    if rgb_arr is None or rgb_arr.ndim != 3 or rgb_arr.shape[2] != 3:
-        raise ValueError("Gambar harus berupa array RGB dengan tiga kanal.")
-
-    resized = cv2.resize(rgb_arr, (256, 256), interpolation=cv2.INTER_AREA)
-    features = {}
-
-    for channel, name in enumerate(("R", "G", "B")):
-        stats = _channel_statistics(resized[:, :, channel])
-        features.update({
-            name + "_mean": stats["mean"],
-            name + "_std": stats["std"],
-            name + "_skew": stats["skew"],
-        })
-
-    hsv = cv2.cvtColor(resized, cv2.COLOR_RGB2HSV)
-    for channel, name in enumerate(("H", "S", "V")):
-        stats = _channel_statistics(hsv[:, :, channel])
-        features.update({
-            name + "_mean": stats["mean"],
-            name + "_std": stats["std"],
-            name + "_skew": stats["skew"],
-        })
-
-    gray = cv2.cvtColor(resized, cv2.COLOR_RGB2GRAY)
-    glcm = graycomatrix(
-        gray,
-        distances=[1, 4],
-        angles=[0, np.pi / 4, np.pi / 2, 3 * np.pi / 4],
-        levels=256,
-        symmetric=True,
-        normed=True,
-    )
-    for distance_index, distance_name in enumerate(("d1", "d4")):
-        for prop in (
-            "contrast",
-            "dissimilarity",
-            "homogeneity",
-            "ASM",
-            "energy",
-            "correlation",
-        ):
-            values = graycoprops(glcm, prop)[distance_index]
-            features[prop + "_" + distance_name] = float(np.mean(values))
-
-        entropies = []
-        for angle_index in range(4):
-            probabilities = glcm[:, :, distance_index, angle_index]
-            nonzero = probabilities[probabilities > 0]
-            entropies.append(-np.sum(nonzero * np.log2(nonzero)))
-        features["entropy_" + distance_name] = float(np.mean(entropies))
-
-    edges = cv2.Canny(gray, 80, 180)
-    edge_mask = edges > 0
-    edge_count = int(np.count_nonzero(edge_mask))
-    center_count = int(np.count_nonzero(edge_mask[48:208, 48:208]))
-    features["edge_density_total"] = float(np.mean(edge_mask))
-    features["edge_center_ratio"] = float(center_count / (edge_count + 1e-6))
-
-    grad_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
-    grad_y = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
-    magnitude, orientation = cv2.cartToPolar(
-        grad_x, grad_y, angleInDegrees=True
-    )
-    magnitude_threshold = np.percentile(magnitude, 75)
-    selected = magnitude > magnitude_threshold
-    angles = orientation[selected] % 180
-    if angles.size == 0:
-        orientation_entropy = 0.0
-    else:
-        histogram, _ = np.histogram(
-            angles, bins=8, range=(0, 180), density=True
-        )
-        histogram = histogram[histogram > 0]
-        orientation_entropy = -np.sum(histogram * np.log2(histogram))
-
-    features["edge_orientation_entropy"] = float(orientation_entropy)
-    features["gradient_mag_mean"] = float(np.mean(magnitude))
-    features["gradient_mag_std"] = float(np.std(magnitude))
-
-    if len(features) != EXPECTED_FEATURE_COUNT:
-        raise RuntimeError(
-            "Jumlah fitur hasil ekstraksi tidak sesuai: "
-            f"{len(features)} (seharusnya {EXPECTED_FEATURE_COUNT})."
-        )
-    return features
 
 
 def _get_model_bundle():

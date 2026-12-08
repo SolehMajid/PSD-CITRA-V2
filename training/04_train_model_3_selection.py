@@ -7,7 +7,7 @@ Hasil terbaik: Test Accuracy 88.37% (CV Accuracy 82.94%) -> Digunakan di app.py.
 import os
 import joblib
 import pandas as pd
-from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_score
+from sklearn.model_selection import train_test_split, StratifiedKFold, StratifiedGroupKFold, cross_val_score
 from sklearn.preprocessing import RobustScaler, LabelEncoder
 from sklearn.pipeline import Pipeline
 from sklearn.feature_selection import SelectKBest, f_classif, mutual_info_classif, RFE
@@ -42,7 +42,7 @@ selectors = {
 }
 
 def get_classifiers():
-    svm_clf = SVC(C=50, gamma='scale', kernel='rbf', probability=True, random_state=42)
+    svm_clf = SVC(C=50, gamma='scale', kernel='rbf', class_weight='balanced', probability=True, random_state=42)
     mlp_clf = MLPClassifier(hidden_layer_sizes=(64, 32), alpha=1.0, activation='relu', max_iter=800, random_state=42)
     voting_clf = VotingClassifier(estimators=[('svm', svm_clf), ('mlp', mlp_clf)], voting='soft')
     return {
@@ -51,11 +51,24 @@ def get_classifiers():
         'Ensemble (SVM + MLP)': voting_clf
     }
 
-k_candidates = [8, 12, 16, 20, 22, 25, 30, len(fitur_cols)]
+k_candidates = sorted({k for k in [10, 15, 20, 22, 25, 30, 37, len(fitur_cols)] if k <= len(fitur_cols)})
 hasil_eksperimen = []
-best_test = 0
-best_cv = 0
+best_test = -1.0
+best_cv = -1.0
 best_bundle = None
+
+groups_train = None
+use_group_cv = 'kelompok' in df.columns and df['kelompok'].nunique() >= 5
+if use_group_cv:
+    idx_train, idx_test = train_test_split(
+        df.index, test_size=0.20, random_state=42, stratify=y
+    )
+    X_train, X_test = X[idx_train], X[idx_test]
+    y_train, y_test = y[idx_train], y[idx_test]
+    groups_train = df.loc[idx_train, 'kelompok'].values
+    cv = StratifiedGroupKFold(n_splits=5)
+else:
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
 for sel_name, sel_fn in selectors.items():
     for k in k_candidates:
@@ -66,7 +79,9 @@ for sel_name, sel_fn in selectors.items():
                 ('clf', clf)
             ])
             
-            cv_acc = cross_val_score(pipe, X_train, y_train, cv=cv, scoring='accuracy', n_jobs=-1).mean() * 100
+            cv_acc = cross_val_score(
+                pipe, X_train, y_train, groups=groups_train, cv=cv, scoring='accuracy', n_jobs=-1
+            ).mean() * 100
             pipe.fit(X_train, y_train)
             y_pred = pipe.predict(X_test)
             test_acc = accuracy_score(y_test, y_pred) * 100
@@ -80,7 +95,7 @@ for sel_name, sel_fn in selectors.items():
                 'F1-Score (%)': round(f1_score(y_test, y_pred, average='weighted') * 100, 2)
             })
             
-            if (test_acc > best_test) or (test_acc == best_test and cv_acc > best_cv):
+            if (cv_acc > best_cv) or (cv_acc == best_cv and test_acc > best_test):
                 best_test = test_acc
                 best_cv = cv_acc
                 mask = pipe.named_steps['selector'].get_support()
@@ -93,9 +108,12 @@ for sel_name, sel_fn in selectors.items():
                     'selected_features': selected_names
                 }
 
-df_exp = pd.DataFrame(hasil_eksperimen).sort_values(by=['Test Accuracy (%)', 'CV Accuracy (%)'], ascending=False).reset_index(drop=True)
+df_exp = pd.DataFrame(hasil_eksperimen).sort_values(by=['CV Accuracy (%)', 'Test Accuracy (%)'], ascending=False).reset_index(drop=True)
 print("=== TOP 5 HASIL MODEL 3 (FEATURE SELECTION) ===")
 print(df_exp.head(5).to_string(index=False))
+print(f"\nFitur terpilih ({len(best_bundle['selected_features'])}): {best_bundle['selected_features']}")
+print("\n=== CLASSIFICATION REPORT (TEST SET) ===")
+print(classification_report(y_test, best_bundle['pipeline'].predict(X_test), target_names=le.classes_))
 
 joblib.dump({
     'model': best_bundle['pipeline'],
