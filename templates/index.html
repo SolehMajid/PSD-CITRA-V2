@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1120">
+  <title>ShoeSense ESP32-CAM — Deteksi Kerapian Sepatu</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0b1120;
+      color: #eef2ff;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      padding: 28px 18px 48px;
+      background:
+        radial-gradient(ellipse at 50% -10%, rgba(52, 89, 180, .30), transparent 55%),
+        #0b1120;
+    }
+    main { width: min(100%, 1040px); margin: 0 auto; }
+    .eyebrow {
+      margin: 0 0 8px;
+      color: #9daee0;
+      font-size: .75rem;
+      font-weight: 750;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+    header { margin-bottom: 24px; text-align: center; }
+    h1 { margin: 0; font-size: clamp(1.65rem, 4.5vw, 2.35rem); letter-spacing: -.04em; }
+    .subtitle { margin: 8px 0 0; color: #a4afc8; font-size: .95rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(300px, .75fr); gap: 18px; }
+    .card {
+      border: 1px solid #25304a;
+      border-radius: 20px;
+      background: rgba(17, 25, 44, .92);
+      box-shadow: 0 16px 42px rgba(0, 0, 0, .22);
+    }
+    .camera-card { padding: 16px; }
+    .esp32-toolbar {
+      display: grid;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding: 12px 14px;
+      border: 1px solid #2a3756;
+      border-radius: 14px;
+      background: rgba(9, 14, 28, .75);
+    }
+    .esp32-toolbar-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .esp32-toolbar-title {
+      margin: 0;
+      font-size: .95rem;
+      font-weight: 750;
+      color: #e6ecff;
+    }
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid #34415d;
+      background: #131c31;
+      color: #b7c2da;
+      font-size: .75rem;
+      font-weight: 700;
+    }
+    .conn-pill.connected {
+      border-color: #1c7c5c;
+      background: rgba(16, 61, 47, .75);
+      color: #7ae5b9;
+    }
+    .conn-pill.error {
+      border-color: #9e313b;
+      background: rgba(68, 22, 29, .75);
+      color: #ff99a1;
+    }
+    .esp32-url-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 8px;
+    }
+    .esp32-url {
+      width: 100%;
+      min-height: 42px;
+      padding: 0 12px;
+      border: 1px solid #34415d;
+      border-radius: 10px;
+      background: #080d18;
+      color: #eef2ff;
+      font: inherit;
+      font-size: .9rem;
+    }
+    .esp32-meta {
+      margin: 0;
+      color: #93a1be;
+      font-size: .76rem;
+      line-height: 1.45;
+    }
+    .video-frame {
+      position: relative;
+      display: grid;
+      min-height: 300px;
+      max-height: min(70vh, 640px);
+      aspect-ratio: 4 / 3;
+      overflow: hidden;
+      place-items: center;
+      border: 2px solid #34415d;
+      border-radius: 14px;
+      background: #080d18;
+      transition: border-color .2s, box-shadow .2s;
+    }
+    .video-frame video, .video-frame img { width: 100%; height: 100%; }
+    .video-frame video { object-fit: cover; display: none; }
+    .video-frame img {
+      width: auto;
+      height: auto;
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+    .placeholder {
+      padding: 24px;
+      color: #8f9bb8;
+      text-align: center;
+      font-size: .92rem;
+      line-height: 1.6;
+      max-width: 440px;
+    }
+    .frame-label {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 6px 10px;
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 999px;
+      background: rgba(7, 12, 24, .78);
+      color: #d7def0;
+      font-size: .72rem;
+      font-weight: 750;
+      letter-spacing: .06em;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+      margin-top: 13px;
+    }
+    .controls .full-span { grid-column: 1 / -1; }
+    button, .upload-button {
+      display: inline-flex;
+      min-height: 44px;
+      align-items: center;
+      justify-content: center;
+      padding: 0 14px;
+      border: 1px solid #34415d;
+      border-radius: 11px;
+      background: #19243a;
+      color: #eef2ff;
+      font: inherit;
+      font-size: .88rem;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      transition: filter .16s, transform .16s, background .16s;
+    }
+    button:hover, .upload-button:hover { filter: brightness(1.15); }
+    button:active, .upload-button:active { transform: translateY(1px); }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    .primary { border-color: #5273ef; background: #4263df; }
+    .secondary { background: #141d31; }
+    .side { display: grid; align-content: start; gap: 16px; }
+    .status-card { padding: 20px; border-color: #17684d; background: linear-gradient(145deg, #102d28, #111b2c); }
+    .status-card.safe { border-color: #17684d; }
+    .status-card.warning { border-color: #c53742; background: linear-gradient(145deg, #401b25, #211827); }
+    .status-title { margin: 0; color: #76e4b7; font-size: 1.05rem; line-height: 1.4; }
+    .warning .status-title { color: #ff858d; }
+    .confidence { display: flex; justify-content: space-between; gap: 12px; margin: 16px 0 7px; color: #b6c0d5; font-size: .82rem; }
+    .confidence strong { color: #fff; }
+    .meter { height: 9px; overflow: hidden; border-radius: 99px; background: #263149; }
+    .meter-fill { width: 0; height: 100%; border-radius: inherit; background: #43d69b; transition: width .25s, background .2s; }
+    .warning .meter-fill { background: #ff626c; }
+    .led-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255,255,255,.09);
+      font-size: .8rem;
+      color: #b7c2da;
+    }
+    .led-actions { display: flex; gap: 6px; }
+    .led-actions button { min-height: 32px; padding: 0 10px; font-size: .76rem; border-radius: 8px; }
+    .threshold-card, .alt-card { padding: 18px 20px; }
+    .section-heading { margin: 0 0 8px; font-size: 1rem; }
+    .threshold-row { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 7px; color: #b7c1d6; font-size: .87rem; }
+    input[type="range"] { width: 100%; accent-color: #718bff; }
+    .threshold-hint, .message { margin: 9px 0 0; color: #8995ad; font-size: .78rem; line-height: 1.5; }
+    .alt-card p { margin: 0 0 12px; color: #9ea9c2; font-size: .82rem; line-height: 1.5; }
+    .alt-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }
+    .alt-buttons button { min-height: 38px; padding: 0 8px; font-size: .78rem; }
+    input[type="file"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; clip-path: inset(50%); }
+    .upload-button { width: 100%; border-color: #34415d; background: #19243a; min-height: 40px; font-size: .84rem; }
+    #uploadName { margin-top: 7px; overflow: hidden; color: #9da9c0; font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
+    .message { min-height: 1.2em; color: #f3bb75; margin-top: 11px; }
+    .status-card.warning-pulse, .video-frame.warning-pulse { animation: warningPulse .7s ease-in-out infinite alternate; }
+    @keyframes warningPulse {
+      from { border-color: #7f202a; box-shadow: 0 0 0 rgba(255, 66, 78, 0); }
+      to { border-color: #ff404d; box-shadow: 0 0 24px rgba(255, 50, 64, .5); }
+    }
+    @media (max-width: 780px) {
+      body { padding: 20px 14px 34px; }
+      header { margin-bottom: 18px; }
+      .layout { grid-template-columns: 1fr; }
+      .esp32-url-row { grid-template-columns: 1fr; }
+      .video-frame { min-height: 0; aspect-ratio: 4 / 3; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">ShoeSense • ESP32-CAM</p>
+      <h1>Deteksi Kerapian Sepatu Real-Time</h1>
+      <p class="subtitle">Terhubung langsung ke ESP32-CAM (<code>192.168.4.1</code> atau Wi-Fi kelas) tanpa mengubah firmware ESP32.</p>
+    </header>
+
+    <div class="layout">
+      <section class="card camera-card" aria-label="Kamera utama ESP32-CAM">
+        <div class="esp32-toolbar">
+          <div class="esp32-toolbar-head">
+            <h2 class="esp32-toolbar-title">Koneksi ESP32-CAM</h2>
+            <span class="conn-pill" id="esp32ConnectionBadge">ESP32: Memeriksa…</span>
+          </div>
+          <div class="esp32-url-row">
+            <input class="esp32-url" id="esp32Url" type="url" value="http://192.168.4.1" placeholder="http://192.168.4.1" aria-label="Alamat URL ESP32" autocomplete="url">
+            <button class="secondary" id="discoverEsp32Button" type="button">Cari Otomatis</button>
+            <button class="secondary" id="checkEsp32StatusButton" type="button">Cek Status</button>
+          </div>
+          <p class="esp32-meta" id="esp32Meta">Default Hotspot: <strong>ShoeSense-CAM</strong> (password: <code>shoesense</code>) • IP tetap <code>http://192.168.4.1</code></p>
+        </div>
+
+        <div class="video-frame" id="videoFrame">
+          <video id="camera" autoplay playsinline muted></video>
+          <img id="preview" alt="Pratinjau foto yang diuji">
+          <div class="placeholder" id="placeholder">Sambungkan Wi-Fi laptop ke <strong>ShoeSense-CAM</strong> (atau Wi-Fi kelas yang sama), lalu klik <strong>Mulai Live ESP32</strong> atau <strong>Ambil Foto &amp; Prediksi dari ESP32</strong>.</div>
+          <span class="frame-label" id="frameLabel">ESP32-CAM SIAP</span>
+        </div>
+
+        <div class="controls">
+          <button class="primary" id="startEsp32LiveButton" type="button">Mulai Live ESP32</button>
+          <button class="secondary" id="stopEsp32LiveButton" type="button" disabled>Hentikan Live</button>
+          <button class="secondary full-span" id="captureEsp32Button" type="button">Ambil Foto &amp; Prediksi dari ESP32</button>
+        </div>
+        <p class="message" id="message" role="status" aria-live="polite"></p>
+      </section>
+
+      <aside class="side">
+        <section class="card status-card safe" id="statusCard" aria-live="polite">
+          <p class="eyebrow">Hasil pemeriksaan</p>
+          <h2 class="status-title" id="statusTitle">Menunggu gambar ESP32</h2>
+          <div class="confidence">
+            <span>Probabilitas berantakan</span>
+            <strong id="probability">—</strong>
+          </div>
+          <div class="meter" role="progressbar" aria-label="Probabilitas sepatu berantakan" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="meter-fill" id="meterFill"></div>
+          </div>
+          <div class="led-row">
+            <span>LED ESP32: <strong id="ledStatusText">—</strong></span>
+            <div class="led-actions">
+              <button class="secondary" id="ledOnButton" type="button">LED ON</button>
+              <button class="secondary" id="ledOffButton" type="button">LED OFF</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card threshold-card">
+          <h2 class="section-heading">Ambang peringatan</h2>
+          <div class="threshold-row">
+            <label for="threshold">Sepatu berantakan pada</label>
+            <strong id="thresholdValue">70%</strong>
+          </div>
+          <input id="threshold" type="range" min="50" max="95" value="70">
+          <p class="threshold-hint">Jika melewati ambang, status peringatan aktif dan backend mengirim <code>/led?state=on</code> ke ESP32.</p>
+        </section>
+
+        <section class="card alt-card">
+          <h2 class="section-heading">Mode cadangan (Laptop / Upload)</h2>
+          <p>Gunakan kamera perangkat atau unggah foto lokal jika sedang menguji tanpa ESP32-CAM.</p>
+          <div class="alt-buttons">
+            <button class="secondary" id="startButton" type="button">Kamera</button>
+            <button class="secondary" id="stopButton" type="button" disabled>Hentikan</button>
+            <button class="secondary" id="flipButton" type="button">Putar</button>
+          </div>
+          <label class="upload-button" for="photoInput">Pilih Foto dari Perangkat</label>
+          <input id="photoInput" type="file" accept="image/*">
+          <div id="uploadName">Belum ada foto dipilih</div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <canvas id="captureCanvas" width="256" height="256" hidden></canvas>
+  <script>
+    const camera = document.getElementById("camera");
+    const preview = document.getElementById("preview");
+    const placeholder = document.getElementById("placeholder");
+    const frame = document.getElementById("videoFrame");
+    const frameLabel = document.getElementById("frameLabel");
+    const startButton = document.getElementById("startButton");
+    const stopButton = document.getElementById("stopButton");
+    const flipButton = document.getElementById("flipButton");
+    const threshold = document.getElementById("threshold");
+    const thresholdValue = document.getElementById("thresholdValue");
+    const statusCard = document.getElementById("statusCard");
+    const statusTitle = document.getElementById("statusTitle");
+    const probability = document.getElementById("probability");
+    const meter = document.querySelector(".meter");
+    const meterFill = document.getElementById("meterFill");
+    const message = document.getElementById("message");
+    const canvas = document.getElementById("captureCanvas");
+    const context = canvas.getContext("2d");
+    const photoInput = document.getElementById("photoInput");
+    const uploadName = document.getElementById("uploadName");
+
+    const esp32Url = document.getElementById("esp32Url");
+    const esp32ConnectionBadge = document.getElementById("esp32ConnectionBadge");
+    const esp32Meta = document.getElementById("esp32Meta");
+    const discoverEsp32Button = document.getElementById("discoverEsp32Button");
+    const checkEsp32StatusButton = document.getElementById("checkEsp32StatusButton");
+    const startEsp32LiveButton = document.getElementById("startEsp32LiveButton");
+    const stopEsp32LiveButton = document.getElementById("stopEsp32LiveButton");
+    const captureEsp32Button = document.getElementById("captureEsp32Button");
+    const ledStatusText = document.getElementById("ledStatusText");
+    const ledOnButton = document.getElementById("ledOnButton");
+    const ledOffButton = document.getElementById("ledOffButton");
+
+    let stream = null;
+    let facingMode = "environment";
+    let frameTimer = null;
+    let requestInFlight = false;
+    let esp32LiveActive = false;
+    let esp32LiveTimer = null;
+    let esp32AbortController = null;
+    let esp32FirstLiveFrame = true;
+    let esp32ConsecutiveErrors = 0;
+    let audioContext = null;
+    let alarmTimer = null;
+    let isWarning = false;
+    let previewUrl = null;
+
+    function ensureAudioContext() {
+      if (!audioContext) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) audioContext = new AudioContextClass();
+      }
+      if (audioContext && audioContext.state === "suspended") audioContext.resume();
+    }
+
+    function beep() {
+      if (!audioContext) return;
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.16, audioContext.currentTime + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.22);
+      oscillator.connect(gain);
+      gain.connect(audioContext.destination);
+      oscillator.start();
+      oscillator.stop(audioContext.currentTime + 0.23);
+    }
+
+    function updateWarning(probabilityValue) {
+      const warning = probabilityValue >= Number(threshold.value) / 100;
+      statusCard.classList.toggle("warning", warning);
+      statusCard.classList.toggle("safe", !warning);
+      frame.classList.toggle("warning-pulse", warning);
+      statusCard.classList.toggle("warning-pulse", warning);
+      statusTitle.textContent = warning
+        ? "PERINGATAN: SEPATU BERANTAKAN!"
+        : "AMAN: SEPATU RAPI";
+
+      if (warning && !isWarning) {
+        if ("vibrate" in navigator) navigator.vibrate([250, 120, 250]);
+        ensureAudioContext();
+        beep();
+        alarmTimer = window.setInterval(beep, 1500);
+      } else if (!warning && isWarning) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        if ("vibrate" in navigator) navigator.vibrate(0);
+      }
+      isWarning = warning;
+    }
+
+    function displayResult(result) {
+      const value = Number(result.prob_berantakan);
+      if (!Number.isFinite(value)) throw new Error("Respons model tidak memuat probabilitas yang valid.");
+      const percent = Math.max(0, Math.min(100, value * 100));
+      probability.textContent = percent.toFixed(1) + "%";
+      meterFill.style.width = percent + "%";
+      meter.setAttribute("aria-valuenow", percent.toFixed(1));
+      updateWarning(value);
+      if (result.led_state === "on" || result.led_state === "off") {
+        ledStatusText.textContent = result.led_state.toUpperCase();
+      }
+    }
+
+    function showError(text) {
+      message.textContent = text;
+    }
+
+    async function parseJsonResponse(response) {
+      const text = await response.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        if (response.status === 404 && text.trim().toLowerCase().startsWith("<!doctype")) {
+          throw new Error("Port ini masih ditempati server Flask lama. Jalankan 'taskkill /F /IM python.exe' di PowerShell lalu jalankan ulang 'python app.py', atau buka port baru yang tampil di terminal (misal 127.0.0.1:5050).");
+        }
+        throw new Error(`Respons server bukan JSON (HTTP ${response.status}). Pastikan 'python app.py' sudah dijalankan ulang.`);
+      }
+    }
+
+    function setEsp32Badge(state, label, metaText) {
+      esp32ConnectionBadge.classList.remove("connected", "error");
+      if (state === "connected") esp32ConnectionBadge.classList.add("connected");
+      if (state === "error") esp32ConnectionBadge.classList.add("error");
+      esp32ConnectionBadge.textContent = label;
+      if (metaText) esp32Meta.innerHTML = metaText;
+    }
+
+    function updateDeviceMeta(device) {
+      const parts = [];
+      if (device.device_id) parts.push(`ID: <strong>${device.device_id}</strong>`);
+      if (device.camera_ready !== undefined) {
+        parts.push(`Kamera: <strong>${device.camera_ready ? "Siap" : "Gagal Init"}</strong>`);
+      }
+      if (device.ip) parts.push(`IP: <code>${device.ip}</code>`);
+      if (device.wifi_connected && device.ssid) parts.push(`Wi-Fi: ${device.ssid} (${device.rssi} dBm)`);
+      else if (device.ap_ssid) parts.push(`Hotspot: ${device.ap_ssid}`);
+      if (typeof device.alert_led === "boolean") {
+        ledStatusText.textContent = device.alert_led ? "ON" : "OFF";
+      }
+      const badgeText = device.camera_ready === false
+        ? `Terhubung (Kamera Gagal Init)`
+        : `Terhubung${device.device_id ? " • " + device.device_id : ""}`;
+      setEsp32Badge(device.camera_ready === false ? "error" : "connected", badgeText, parts.join(" • "));
+    }
+
+    function drawFrameAtModelSize(source, sourceWidth, sourceHeight) {
+      context.drawImage(source, 0, 0, sourceWidth, sourceHeight, 0, 0, 256, 256);
+      return canvas.toDataURL("image/jpeg", 0.82);
+    }
+
+    function readImageAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") resolve(reader.result);
+          else reject(new Error("Foto tidak dapat dibaca sebagai data gambar."));
+        };
+        reader.onerror = () => reject(reader.error || new Error("Foto gagal dibaca."));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function sendImage(imageData) {
+      const response = await fetch("/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: imageData })
+      });
+      const result = await parseJsonResponse(response);
+      if (!response.ok || result.status !== "success") {
+        throw new Error(result.error || "Pemeriksaan gambar gagal.");
+      }
+      displayResult(result);
+      message.textContent = "";
+    }
+
+    function showEsp32Image(imageBase64, isLive = false) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = null;
+      preview.src = "data:image/jpeg;base64," + imageBase64;
+      preview.style.display = "block";
+      camera.style.display = "none";
+      placeholder.style.display = "none";
+      frame.style.aspectRatio = "4 / 3";
+      frameLabel.textContent = isLive ? "LIVE ESP32-CAM" : "FOTO DARI ESP32-CAM";
+    }
+
+    async function checkEsp32Status(silent = false) {
+      checkEsp32StatusButton.disabled = true;
+      if (!silent) {
+        setEsp32Badge("checking", "ESP32: Mengecek…");
+        message.textContent = "Mengecek status ESP32-CAM…";
+      }
+      try {
+        const urlParam = encodeURIComponent(esp32Url.value.trim() || "http://192.168.4.1");
+        const response = await fetch(`/esp32/status?url=${urlParam}`);
+        const result = await parseJsonResponse(response);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "ESP32-CAM belum merespons.");
+        }
+        esp32Url.value = result.url;
+        updateDeviceMeta(result);
+        if (!silent) {
+          message.textContent = result.camera_ready
+            ? "ESP32-CAM siap digunakan."
+            : "ESP32 terhubung, tetapi kamera gagal inisialisasi.";
+        }
+      } catch (error) {
+        setEsp32Badge(
+          silent ? "idle" : "error",
+          "ESP32: Belum Terhubung",
+          "Pastikan Wi-Fi terhubung ke <strong>ShoeSense-CAM</strong> (<code>http://192.168.4.1</code>) atau klik <strong>Cari Otomatis</strong>."
+        );
+        if (!silent) showError(error.message);
+      } finally {
+        checkEsp32StatusButton.disabled = false;
+      }
+    }
+
+    async function discoverEsp32() {
+      discoverEsp32Button.disabled = true;
+      setEsp32Badge("checking", "ESP32: Mencari…");
+      message.textContent = "Mencari ESP32-CAM lewat UDP 4210, 192.168.4.1, dan shoesense-cam.local…";
+      try {
+        const response = await fetch("/esp32/discover");
+        const result = await parseJsonResponse(response);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "ESP32-CAM tidak ditemukan.");
+        }
+        esp32Url.value = result.url;
+        updateDeviceMeta(result);
+        message.textContent = result.camera_ready === false
+          ? `ESP32 ditemukan di ${result.url}, tetapi kamera belum siap.`
+          : `ESP32 ditemukan di ${result.url}. Siap untuk Live atau Ambil Foto.`;
+      } catch (error) {
+        setEsp32Badge("error", "ESP32: Tidak Ditemukan");
+        showError(error.message);
+      } finally {
+        discoverEsp32Button.disabled = false;
+      }
+    }
+
+    async function setEsp32Led(state) {
+      ledOnButton.disabled = true;
+      ledOffButton.disabled = true;
+      try {
+        const response = await fetch("/esp32/led", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: esp32Url.value, state })
+        });
+        const result = await parseJsonResponse(response);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "Gagal mengubah LED ESP32.");
+        }
+        ledStatusText.textContent = result.led_state.toUpperCase();
+        message.textContent = `LED ESP32 diatur ke ${result.led_state.toUpperCase()}.`;
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        ledOnButton.disabled = false;
+        ledOffButton.disabled = false;
+      }
+    }
+
+    function stopEsp32Live(updateMessage = false) {
+      const wasActive = esp32LiveActive;
+      esp32LiveActive = false;
+      if (esp32LiveTimer) window.clearTimeout(esp32LiveTimer);
+      esp32LiveTimer = null;
+      if (esp32AbortController) {
+        esp32AbortController.abort();
+        esp32AbortController = null;
+      }
+      startEsp32LiveButton.disabled = false;
+      stopEsp32LiveButton.disabled = true;
+      captureEsp32Button.disabled = false;
+      discoverEsp32Button.disabled = false;
+      checkEsp32StatusButton.disabled = false;
+      esp32Url.disabled = false;
+      if (preview.style.display === "block" && frameLabel.textContent === "LIVE ESP32-CAM") {
+        frameLabel.textContent = "FOTO DARI ESP32-CAM";
+      }
+      if (wasActive && updateMessage) {
+        message.textContent = "Live ESP32-CAM dihentikan.";
+      }
+    }
+
+    async function runEsp32LiveLoop() {
+      if (!esp32LiveActive) return;
+      const startedAt = performance.now();
+      esp32AbortController = new AbortController();
+      try {
+        const response = await fetch("/esp32/capture-predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: esp32Url.value,
+            threshold: Number(threshold.value),
+            sync_led_on_change: !esp32FirstLiveFrame
+          }),
+          signal: esp32AbortController.signal
+        });
+        const result = await parseJsonResponse(response);
+        if (!esp32LiveActive) return;
+        if (result.image) showEsp32Image(result.image, true);
+        if (Number.isFinite(Number(result.prob_berantakan))) displayResult(result);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "Prediksi dari ESP32-CAM gagal.");
+        }
+        esp32FirstLiveFrame = false;
+        esp32ConsecutiveErrors = 0;
+        setEsp32Badge("connected", "ESP32: Live Aktif");
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        const fps = (1000 / Math.max(elapsedMs, 1)).toFixed(1);
+        message.textContent = result.warning
+          ? `Live ESP32 (${fps} FPS • ${elapsedMs} ms) — Berantakan, LED ON.`
+          : `Live ESP32 (${fps} FPS • ${elapsedMs} ms) — Rapi, LED OFF.`;
+        esp32LiveTimer = window.setTimeout(runEsp32LiveLoop, 120);
+      } catch (error) {
+        if (!esp32LiveActive || error.name === "AbortError") return;
+        esp32ConsecutiveErrors += 1;
+        if (esp32ConsecutiveErrors >= 3) {
+          stopEsp32Live(false);
+          setEsp32Badge("error", "ESP32: Terputus");
+          showError("Live ESP32 dihentikan: " + error.message);
+          return;
+        }
+        showError(`Koneksi ESP32 tersendat, mencoba ulang (${esp32ConsecutiveErrors}/3): ${error.message}`);
+        esp32LiveTimer = window.setTimeout(runEsp32LiveLoop, 700);
+      } finally {
+        esp32AbortController = null;
+      }
+    }
+
+    function startEsp32Live() {
+      stopCamera();
+      stopEsp32Live(false);
+      ensureAudioContext();
+      esp32LiveActive = true;
+      esp32FirstLiveFrame = true;
+      esp32ConsecutiveErrors = 0;
+      startEsp32LiveButton.disabled = true;
+      stopEsp32LiveButton.disabled = false;
+      captureEsp32Button.disabled = true;
+      discoverEsp32Button.disabled = true;
+      checkEsp32StatusButton.disabled = true;
+      esp32Url.disabled = true;
+      message.textContent = "Menghubungkan live ke ESP32-CAM…";
+      runEsp32LiveLoop();
+    }
+
+    async function captureAndPredictEsp32() {
+      stopCamera();
+      stopEsp32Live(false);
+      ensureAudioContext();
+      captureEsp32Button.disabled = true;
+      message.textContent = "Mengambil foto dari ESP32-CAM dan menjalankan prediksi…";
+      try {
+        const response = await fetch("/esp32/capture-predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: esp32Url.value,
+            threshold: Number(threshold.value)
+          })
+        });
+        const result = await parseJsonResponse(response);
+        if (result.image) showEsp32Image(result.image, false);
+        if (Number.isFinite(Number(result.prob_berantakan))) displayResult(result);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "Prediksi dari ESP32-CAM gagal.");
+        }
+        setEsp32Badge("connected", "ESP32: Terhubung");
+        message.textContent = result.warning
+          ? "Prediksi selesai: berantakan. LED ESP32 dinyalakan."
+          : "Prediksi selesai: rapi. LED ESP32 dimatikan.";
+      } catch (error) {
+        setEsp32Badge("error", "ESP32: Gagal Mengambil Foto");
+        showError(error.message);
+      } finally {
+        captureEsp32Button.disabled = false;
+      }
+    }
+
+    async function analyzeCameraFrame() {
+      if (requestInFlight || camera.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      requestInFlight = true;
+      try {
+        const imageData = drawFrameAtModelSize(camera, camera.videoWidth, camera.videoHeight);
+        await sendImage(imageData);
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        requestInFlight = false;
+      }
+    }
+
+    function stopCamera() {
+      if (frameTimer) window.clearInterval(frameTimer);
+      frameTimer = null;
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      stream = null;
+      camera.srcObject = null;
+      camera.style.display = "none";
+      if (preview.style.display !== "block") {
+        frameLabel.textContent = "ESP32-CAM SIAP";
+        placeholder.style.display = "block";
+      }
+      startButton.disabled = false;
+      stopButton.disabled = true;
+    }
+
+    async function startCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showError("Browser ini tidak mendukung akses kamera. Gunakan HTTPS atau localhost.");
+        return;
+      }
+      stopEsp32Live(false);
+      ensureAudioContext();
+      message.textContent = "Meminta izin kamera perangkat…";
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 480 } }
+        });
+        camera.srcObject = stream;
+        await camera.play();
+        frame.style.aspectRatio = "";
+        preview.style.display = "none";
+        camera.style.display = "block";
+        placeholder.style.display = "none";
+        frameLabel.textContent = facingMode === "environment" ? "KAMERA BELAKANG" : "KAMERA DEPAN";
+        startButton.disabled = true;
+        stopButton.disabled = false;
+        message.textContent = "Kamera perangkat aktif. Analisis berjalan otomatis.";
+        frameTimer = window.setInterval(analyzeCameraFrame, 250);
+      } catch (error) {
+        stopCamera();
+        showError("Kamera tidak dapat dibuka: " + error.message);
+      }
+    }
+
+    startButton.addEventListener("click", startCamera);
+    stopButton.addEventListener("click", stopCamera);
+    discoverEsp32Button.addEventListener("click", discoverEsp32);
+    checkEsp32StatusButton.addEventListener("click", () => checkEsp32Status(false));
+    startEsp32LiveButton.addEventListener("click", startEsp32Live);
+    stopEsp32LiveButton.addEventListener("click", () => stopEsp32Live(true));
+    captureEsp32Button.addEventListener("click", captureAndPredictEsp32);
+    ledOnButton.addEventListener("click", () => setEsp32Led("on"));
+    ledOffButton.addEventListener("click", () => setEsp32Led("off"));
+
+    flipButton.addEventListener("click", async () => {
+      facingMode = facingMode === "environment" ? "user" : "environment";
+      if (stream) {
+        stopCamera();
+        await startCamera();
+      } else {
+        frameLabel.textContent = facingMode === "environment" ? "KAMERA BELAKANG" : "KAMERA DEPAN";
+      }
+    });
+
+    threshold.addEventListener("input", () => {
+      thresholdValue.textContent = threshold.value + "%";
+      if (probability.textContent !== "—") {
+        updateWarning(Number(probability.textContent.replace("%", "")) / 100);
+      }
+    });
+
+    photoInput.addEventListener("change", async () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (!file) return;
+      if (!file.type.startsWith("image/")) {
+        showError("File yang dipilih bukan gambar.");
+        return;
+      }
+      stopCamera();
+      stopEsp32Live(false);
+      ensureAudioContext();
+      uploadName.textContent = file.name;
+      message.textContent = "Memproses foto…";
+      const image = new Image();
+      const objectUrl = URL.createObjectURL(file);
+      image.onload = async () => {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = objectUrl;
+        preview.src = objectUrl;
+        frame.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+        preview.style.display = "block";
+        camera.style.display = "none";
+        placeholder.style.display = "none";
+        frameLabel.textContent = "FOTO DIUNGGAH";
+        try {
+          await sendImage(await readImageAsDataUrl(file));
+        } catch (error) {
+          showError(error.message);
+        }
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        showError("Foto tidak dapat dibaca.");
+      };
+      image.src = objectUrl;
+    });
+
+    window.addEventListener("DOMContentLoaded", () => {
+      checkEsp32Status(true);
+    });
+
+    window.addEventListener("beforeunload", () => {
+      stopCamera();
+      stopEsp32Live(false);
+      if (alarmTimer) window.clearInterval(alarmTimer);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    });
+  </script>
+</body>
+</html>
