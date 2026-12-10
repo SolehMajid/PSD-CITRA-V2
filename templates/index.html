@@ -517,7 +517,7 @@
       oscillator.stop(audioContext.currentTime + 0.23);
     }
 
-    function updateWarning(probabilityValue) {
+    function updateWarning(probabilityValue, suppressAudio = false) {
       const warning = probabilityValue >= Number(threshold.value) / 100;
       statusCard.classList.toggle("warning", warning);
       statusCard.classList.toggle("safe", !warning);
@@ -526,6 +526,13 @@
       statusTitle.textContent = warning
         ? "PERINGATAN: SEPATU BERANTAKAN!"
         : "AMAN: SEPATU RAPI";
+
+      if (suppressAudio) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        isWarning = warning;
+        return;
+      }
 
       if (voiceAlertEnabled) {
         if (alarmTimer) window.clearInterval(alarmTimer);
@@ -553,14 +560,14 @@
       isWarning = warning;
     }
 
-    function displayResult(result) {
+    function displayResult(result, options = {}) {
       const value = Number(result.prob_berantakan);
       if (!Number.isFinite(value)) throw new Error("Respons model tidak memuat probabilitas yang valid.");
       const percent = Math.max(0, Math.min(100, value * 100));
       probability.textContent = percent.toFixed(1) + "%";
       meterFill.style.width = percent + "%";
       meter.setAttribute("aria-valuenow", percent.toFixed(1));
-      updateWarning(value);
+      updateWarning(value, Boolean(options.suppressAudio));
       if (result.led_state === "on" || result.led_state === "off") {
         ledStatusText.textContent = result.led_state.toUpperCase();
       }
@@ -1237,8 +1244,8 @@
           if (!esp32LiveActive && !stream) {
             if (result.latest.image) showMobileCameraImage(result.latest.image);
             if (Number.isFinite(Number(result.latest.prob_berantakan))) {
-              displayResult(result.latest);
-              message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR).`;
+              displayResult(result.latest, { suppressAudio: true });
+              message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR) — suara diputar di HP.`;
             }
           }
         }
