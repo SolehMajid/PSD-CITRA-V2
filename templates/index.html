@@ -751,6 +751,7 @@
       if (preview.style.display === "block" && frameLabel.textContent === "LIVE ESP32-CAM") {
         frameLabel.textContent = "FOTO DARI ESP32-CAM";
       }
+      clearPersonBoxes();
       if (wasActive && updateMessage) {
         message.textContent = "Live ESP32-CAM dihentikan.";
       }
@@ -761,6 +762,32 @@
       const startedAt = performance.now();
       esp32AbortController = new AbortController();
       try {
+        if (autoYoloEnabled) {
+          const response = await fetch("/esp32/capture-person", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: esp32Url.value }),
+            signal: esp32AbortController.signal
+          });
+          const result = await parseJsonResponse(response);
+          if (!esp32LiveActive) return;
+          if (!response.ok || result.status !== "success") {
+            throw new Error(result.error || "Deteksi manusia dari ESP32-CAM gagal.");
+          }
+          if (result.image) showEsp32Image(result.image, true);
+          esp32ConsecutiveErrors = 0;
+          setEsp32Badge("connected", "ESP32: Live Auto YOLO");
+          const dataUri = "data:image/jpeg;base64," + result.image;
+          handleAutoYoloObservation(
+            Boolean(result.person_detected),
+            Number(result.person_count || 0),
+            dataUri,
+            result.boxes || []
+          );
+          esp32LiveTimer = window.setTimeout(runEsp32LiveLoop, 180);
+          return;
+        }
+
         const response = await fetch("/esp32/capture-predict", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1130,6 +1157,22 @@
         displayResult(result, { suppressBeep: true });
         const probMessy = Number(result.prob_berantakan);
         const isMessy = probMessy >= Number(threshold.value) / 100;
+
+        if (esp32LiveActive) {
+          const desiredLed = isMessy ? "on" : "off";
+          fetch("/esp32/led", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: esp32Url.value, state: desiredLed })
+          })
+            .then(r => r.json())
+            .then(d => {
+              if (d && d.status === "success") {
+                ledStatusText.textContent = desiredLed.toUpperCase();
+              }
+            })
+            .catch(() => {});
+        }
 
         if (!isMessy) {
           autoYoloState = "STANDBY";

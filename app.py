@@ -837,6 +837,41 @@ def capture_predict_esp32():
     return jsonify(status="success", **result)
 
 
+@app.post("/esp32/capture-person")
+def capture_person_esp32():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(status="error", error="Payload JSON tidak valid."), 400
+
+    try:
+        base_url = _normalize_esp32_url(payload.get("url", ESP32_DEFAULT_URL))
+    except ValueError as exc:
+        return jsonify(status="error", error=str(exc)), 400
+
+    try:
+        content_type, image_bytes = _esp32_get(base_url + "/capture")
+        if "image/jpeg" not in content_type.lower():
+            raise ValueError("Endpoint /capture ESP32 tidak mengirim JPEG.")
+        if len(image_bytes) > MAX_ESP32_IMAGE_BYTES:
+            raise ValueError("Ukuran gambar ESP32 melebihi batas 10 MB.")
+        rgb_image = _decode_image_bytes(image_bytes)
+    except ValueError as exc:
+        return jsonify(status="error", error=str(exc)), 502
+
+    try:
+        person_info = _detect_person_in_rgb(rgb_image)
+    except Exception as exc:
+        return jsonify(
+            status="error", error=f"Gagal mendeteksi manusia (YOLO): {exc}"
+        ), 500
+
+    return jsonify(
+        status="success",
+        image=base64.b64encode(image_bytes).decode("ascii"),
+        **person_info,
+    )
+
+
 @app.errorhandler(404)
 def handle_not_found(exc):
     if (
