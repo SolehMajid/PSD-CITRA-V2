@@ -768,6 +768,17 @@ def _ensure_local_https_cert():
     return "adhoc"
 
 
+def _warmup_models_async():
+    def _worker():
+        try:
+            _get_model_bundle()
+            print("[Warmup] MobileNetV2 siap di RAM.")
+        except Exception as exc:
+            print(f"[Warmup] MobileNetV2 dilewati: {exc}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 if __name__ == "__main__":
     use_https = "--https" in sys.argv[1:]
     selected_port = 5000
@@ -786,6 +797,7 @@ if __name__ == "__main__":
         scheme = "https" if use_https else "http"
         print(f"Server ShoeSense ESP32-CAM berjalan di: {scheme}://127.0.0.1:5000")
 
+    _warmup_models_async()
     run_kwargs = {"host": "0.0.0.0", "port": selected_port, "threaded": True}
     if use_https:
         run_kwargs["ssl_context"] = _ensure_local_https_cert()

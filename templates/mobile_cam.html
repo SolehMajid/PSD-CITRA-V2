@@ -169,6 +169,35 @@
       text-align: center;
       min-height: 1.2em;
     }
+    .voice-bar {
+      padding: 10px 12px;
+      border: 1px solid #25304a;
+      border-radius: 12px;
+      background: rgba(17, 25, 44, .85);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: .8rem;
+    }
+    .voice-bar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .voice-bar input[type="checkbox"] {
+      width: 17px;
+      height: 17px;
+      accent-color: #4263df;
+    }
+    .voice-bar button {
+      min-height: 32px;
+      padding: 0 10px;
+      font-size: .75rem;
+      border-radius: 8px;
+    }
   </style>
 </head>
 <body>
@@ -177,11 +206,6 @@
       <h1 class="brand">Kamera HP • ShoeSense</h1>
       <span class="pill" id="connPill">Sesi {{ session_id }}</span>
     </div>
-
-    <p class="notice" id="httpsNotice">
-      Browser HP memblokir <strong>Kamera Live</strong> pada alamat <code>http://</code>.
-      Gunakan tombol <strong>Ambil Foto (Kamera Bawaan)</strong> di bawah, atau akses server melalui <code>https://</code> untuk mode live otomatis.
-    </p>
 
     <div class="viewer" id="viewer">
       <video id="video" autoplay playsinline muted></video>
@@ -195,6 +219,19 @@
       <p class="result-label" id="resultLabel">Menunggu gambar…</p>
       <span class="result-prob" id="resultProb">—</span>
     </div>
+
+    <div class="voice-bar">
+      <label for="mobileVoiceToggle">
+        <input id="mobileVoiceToggle" type="checkbox" checked>
+        <span id="mobileVoiceStatus">Suara HP: Siaga</span>
+      </label>
+      <button class="secondary" id="mobileTestVoiceBtn" type="button">Tes Suara</button>
+    </div>
+
+    <p class="notice" id="httpsNotice">
+      <strong>Kamera Live diblokir browser</strong> karena halaman ini dibuka lewat <code>http://</code>.
+      Jalankan <code>python app.py --https</code> lalu buka <code>https://...</code>, atau klik tombol biru <strong>Ambil Foto</strong> di bawah.
+    </p>
 
     <div class="controls">
       <button class="primary" id="startLiveBtn" type="button">Mulai Live Kamera</button>
@@ -230,15 +267,171 @@
     const flipBtn = document.getElementById("flipBtn");
     const nativeCameraInput = document.getElementById("nativeCameraInput");
     const nativeCaptureLabel = document.getElementById("nativeCaptureLabel");
+    const mobileVoiceToggle = document.getElementById("mobileVoiceToggle");
+    const mobileVoiceStatus = document.getElementById("mobileVoiceStatus");
+    const mobileTestVoiceBtn = document.getElementById("mobileTestVoiceBtn");
     const statusText = document.getElementById("statusText");
     const canvas = document.getElementById("canvas");
     const ctx = canvas.getContext("2d");
+
+    const MESSY_THRESHOLD = 0.70;
+    const VOICE_DEBOUNCE_MS = 3000;
+    const VOICE_COOLDOWN_MS = 30000;
+    const VOICE_TIDY_RESET_MS = 1500;
+    const VOICE_REPEAT_TIMES = 3;
 
     let stream = null;
     let facingMode = "environment";
     let liveActive = false;
     let loopTimer = null;
     let inFlight = false;
+    let mobileVoiceEnabled = mobileVoiceToggle.checked;
+    let voiceSpeaking = false;
+    let voiceMessySince = null;
+    let voiceTidySince = null;
+    let voiceCooldownUntil = 0;
+    let voiceRunId = 0;
+    let voiceGapTimer = null;
+    let audioContext = null;
+
+    function unlockMobileAudio() {
+      try {
+        if (!audioContext) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioContext = new AC();
+        }
+        if (audioContext && audioContext.state === "suspended") {
+          audioContext.resume();
+        }
+      } catch {}
+    }
+
+    function mobileBeep() {
+      if (!audioContext) return;
+      try {
+        const osc = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.18, audioContext.currentTime + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.22);
+        osc.connect(gain);
+        gain.connect(audioContext.destination);
+        osc.start();
+        osc.stop(audioContext.currentTime + 0.23);
+      } catch {}
+    }
+
+    function cancelMobileVoice() {
+      voiceRunId += 1;
+      voiceSpeaking = false;
+      if (voiceGapTimer) {
+        window.clearTimeout(voiceGapTimer);
+        voiceGapTimer = null;
+      }
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch {}
+      }
+    }
+
+    function speakOnMobile(times = VOICE_REPEAT_TIMES, onStep = null, onDone = null) {
+      cancelMobileVoice();
+      const runId = voiceRunId;
+      voiceSpeaking = true;
+      let count = 0;
+
+      function nextSpeak() {
+        if (runId !== voiceRunId) return;
+        count += 1;
+        if (onStep) onStep(count, times);
+
+        if ("speechSynthesis" in window && typeof SpeechSynthesisUtterance === "function") {
+          const utterance = new SpeechSynthesisUtterance("Perbaiki sepatunya");
+          utterance.lang = "id-ID";
+          utterance.rate = 0.95;
+          utterance.pitch = 1.0;
+          utterance.onend = () => {
+            if (runId !== voiceRunId) return;
+            if (count < times) {
+              voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+            } else {
+              voiceSpeaking = false;
+              if (onDone) onDone();
+            }
+          };
+          utterance.onerror = () => {
+            if (runId !== voiceRunId) return;
+            unlockMobileAudio();
+            mobileBeep();
+            if (count < times) {
+              voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+            } else {
+              voiceSpeaking = false;
+              if (onDone) onDone();
+            }
+          };
+          window.speechSynthesis.speak(utterance);
+        } else {
+          unlockMobileAudio();
+          mobileBeep();
+          if (count < times) {
+            voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+          } else {
+            voiceSpeaking = false;
+            if (onDone) onDone();
+          }
+        }
+      }
+
+      nextSpeak();
+    }
+
+    function handleMobileVoiceGayaB(isMessy) {
+      if (!mobileVoiceEnabled) return;
+      const now = Date.now();
+
+      if (!isMessy) {
+        voiceMessySince = null;
+        if (voiceSpeaking) cancelMobileVoice();
+        if (!voiceTidySince) voiceTidySince = now;
+        if (voiceCooldownUntil === 0 || now - voiceTidySince >= VOICE_TIDY_RESET_MS) {
+          voiceCooldownUntil = 0;
+          mobileVoiceStatus.textContent = "Suara HP: Siaga (Rapi)";
+        }
+        return;
+      }
+
+      voiceTidySince = null;
+      if (voiceSpeaking) return;
+
+      if (now < voiceCooldownUntil) {
+        const secLeft = Math.ceil((voiceCooldownUntil - now) / 1000);
+        mobileVoiceStatus.textContent = `Suara HP: Cooldown ${secLeft}s`;
+        return;
+      }
+
+      if (!voiceMessySince) voiceMessySince = now;
+      const elapsed = now - voiceMessySince;
+      if (elapsed < VOICE_DEBOUNCE_MS) {
+        const secLeft = ((VOICE_DEBOUNCE_MS - elapsed) / 1000).toFixed(1);
+        mobileVoiceStatus.textContent = `Suara HP: Tahan ${secLeft}s`;
+        return;
+      }
+
+      voiceMessySince = null;
+      if ("vibrate" in navigator) navigator.vibrate([250, 120, 250]);
+      speakOnMobile(
+        VOICE_REPEAT_TIMES,
+        (step, total) => {
+          mobileVoiceStatus.textContent = `Suara HP: Memutar ${step}/${total}`;
+        },
+        () => {
+          voiceCooldownUntil = Date.now() + VOICE_COOLDOWN_MS;
+          mobileVoiceStatus.textContent = "Suara HP: Cooldown 30s";
+        }
+      );
+    }
 
     const hasLiveCameraSupport = Boolean(
       navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function"
@@ -254,11 +447,12 @@
     function updatePredictionUI(result) {
       const probBerantakan = Number(result.prob_berantakan);
       const percent = Math.max(0, Math.min(100, probBerantakan * 100));
-      const isMessy = probBerantakan >= 0.5;
+      const isMessy = probBerantakan >= MESSY_THRESHOLD;
       resultBar.classList.toggle("warning", isMessy);
       resultBar.classList.toggle("safe", !isMessy);
       resultLabel.textContent = isMessy ? "BERANTAKAN" : "RAPI";
       resultProb.textContent = `Berantakan: ${percent.toFixed(1)}%`;
+      handleMobileVoiceGayaB(isMessy);
     }
 
     async function uploadDataUrl(dataUrl) {
@@ -281,12 +475,12 @@
     function captureVideoDataUrl() {
       const vw = video.videoWidth || 320;
       const vh = video.videoHeight || 240;
-      const maxDim = 360;
+      const maxDim = 320;
       const scale = Math.min(maxDim / vw, maxDim / vh, 1);
       canvas.width = Math.max(1, Math.round(vw * scale));
       canvas.height = Math.max(1, Math.round(vh * scale));
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/jpeg", 0.78);
+      return canvas.toDataURL("image/jpeg", 0.68);
     }
 
     async function sendOneVideoFrame() {
@@ -305,12 +499,16 @@
       if (!liveActive) return;
       await sendOneVideoFrame();
       if (liveActive) {
-        loopTimer = window.setTimeout(liveLoop, 500);
+        loopTimer = window.setTimeout(liveLoop, 150);
       }
     }
 
     function stopLive() {
       liveActive = false;
+      cancelMobileVoice();
+      voiceMessySince = null;
+      voiceTidySince = null;
+      voiceCooldownUntil = 0;
       if (loopTimer) window.clearTimeout(loopTimer);
       loopTimer = null;
       if (stream) {
@@ -334,6 +532,7 @@
         httpsNotice.style.display = "block";
         return;
       }
+      unlockMobileAudio();
       stopLive();
       statusText.textContent = "Membuka kamera HP…";
       try {
@@ -341,15 +540,15 @@
           audio: false,
           video: {
             facingMode: { ideal: facingMode },
-            width: { ideal: 640 },
-            height: { ideal: 480 }
+            width: { ideal: 480 },
+            height: { ideal: 360 }
           }
         });
-        video.srcObject = stream;
-        await video.play();
         preview.style.display = "none";
         placeholder.style.display = "none";
         video.style.display = "block";
+        video.srcObject = stream;
+        await video.play();
         liveActive = true;
         connPill.classList.add("live");
         connPill.textContent = "LIVE AKTIF";
@@ -384,6 +583,22 @@
         reader.readAsDataURL(file);
       });
     }
+
+    mobileVoiceToggle.addEventListener("change", () => {
+      mobileVoiceEnabled = mobileVoiceToggle.checked;
+      cancelMobileVoice();
+      voiceMessySince = null;
+      voiceTidySince = null;
+      voiceCooldownUntil = 0;
+      mobileVoiceStatus.textContent = mobileVoiceEnabled ? "Suara HP: Siaga" : "Suara HP: Nonaktif";
+    });
+
+    mobileTestVoiceBtn.addEventListener("click", () => {
+      unlockMobileAudio();
+      speakOnMobile(1, null, () => {
+        mobileVoiceStatus.textContent = mobileVoiceEnabled ? "Suara HP: Siaga" : "Suara HP: Nonaktif";
+      });
+    });
 
     startLiveBtn.addEventListener("click", startLive);
     stopLiveBtn.addEventListener("click", () => {

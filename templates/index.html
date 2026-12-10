@@ -207,7 +207,40 @@
     }
     .led-actions { display: flex; gap: 6px; }
     .led-actions button { min-height: 32px; padding: 0 10px; font-size: .76rem; border-radius: 8px; }
-    .threshold-card, .alt-card, .qr-card { padding: 18px 20px; }
+    .threshold-card, .alt-card, .qr-card, .yolo-card { padding: 18px 20px; }
+    .yolo-card p { margin: 0 0 10px; color: #9ea9c2; font-size: .82rem; line-height: 1.5; }
+    .yolo-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      border: 1px solid #2b3857;
+      border-radius: 12px;
+      background: rgba(9, 14, 28, .7);
+      font-size: .84rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .yolo-toggle-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: #4263df;
+      cursor: pointer;
+    }
+    .yolo-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .yolo-actions button { min-height: 38px; padding: 0 10px; font-size: .78rem; }
+    .yolo-state {
+      margin: 10px 0 0;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid #283552;
+      background: #0a1020;
+      color: #c5d1ec;
+      font-size: .76rem;
+      line-height: 1.45;
+    }
     .qr-head {
       display: flex;
       flex-wrap: wrap;
@@ -391,6 +424,23 @@
             <p class="qr-hint" id="mobileQrHint">Scan QR dengan kamera HP. Hasil deteksi dari HP akan otomatis tampil di layar ini.</p>
           </div>
         </section>
+
+        <section class="card yolo-card" aria-label="Notifikasi Suara Anti-Spam">
+          <div class="qr-head">
+            <h2 class="section-heading">Notifikasi Suara</h2>
+            <span class="conn-pill connected" id="voiceBadge">Siaga</span>
+          </div>
+          <p>Saat sepatu berantakan stabil <strong>3 detik</strong>, sistem memutar suara <strong>"Perbaiki sepatunya" 3x</strong> lalu jeda <strong>cooldown 30 detik</strong> agar tidak spam.</p>
+          <label class="yolo-toggle-row" for="voiceAlertToggle">
+            <span>Aktifkan Suara Anti-Spam</span>
+            <input id="voiceAlertToggle" type="checkbox" checked>
+          </label>
+          <div class="yolo-actions">
+            <button class="secondary" id="testVoiceButton" type="button">Tes Suara</button>
+            <button class="secondary" id="resetVoiceCooldownButton" type="button">Reset Jeda</button>
+          </div>
+          <p class="yolo-state" id="voiceStateText">Siaga — suara akan berbunyi otomatis jika sepatu berantakan stabil 3 detik.</p>
+        </section>
       </aside>
     </div>
   </main>
@@ -467,7 +517,7 @@
       oscillator.stop(audioContext.currentTime + 0.23);
     }
 
-    function updateWarning(probabilityValue) {
+    function updateWarning(probabilityValue, suppressAudio = false) {
       const warning = probabilityValue >= Number(threshold.value) / 100;
       statusCard.classList.toggle("warning", warning);
       statusCard.classList.toggle("safe", !warning);
@@ -476,6 +526,26 @@
       statusTitle.textContent = warning
         ? "PERINGATAN: SEPATU BERANTAKAN!"
         : "AMAN: SEPATU RAPI";
+
+      if (suppressAudio) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        isWarning = warning;
+        return;
+      }
+
+      if (voiceAlertEnabled) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        if (warning && !isWarning && "vibrate" in navigator) {
+          navigator.vibrate([250, 120, 250]);
+        } else if (!warning && isWarning && "vibrate" in navigator) {
+          navigator.vibrate(0);
+        }
+        isWarning = warning;
+        handleVoiceAlertGayaB(warning);
+        return;
+      }
 
       if (warning && !isWarning) {
         if ("vibrate" in navigator) navigator.vibrate([250, 120, 250]);
@@ -490,14 +560,14 @@
       isWarning = warning;
     }
 
-    function displayResult(result) {
+    function displayResult(result, options = {}) {
       const value = Number(result.prob_berantakan);
       if (!Number.isFinite(value)) throw new Error("Respons model tidak memuat probabilitas yang valid.");
       const percent = Math.max(0, Math.min(100, value * 100));
       probability.textContent = percent.toFixed(1) + "%";
       meterFill.style.width = percent + "%";
       meter.setAttribute("aria-valuenow", percent.toFixed(1));
-      updateWarning(value);
+      updateWarning(value, Boolean(options.suppressAudio));
       if (result.led_state === "on" || result.led_state === "off") {
         ledStatusText.textContent = result.led_state.toUpperCase();
       }
@@ -952,6 +1022,208 @@
       }
     }
 
+    const voiceBadge = document.getElementById("voiceBadge");
+    const voiceAlertToggle = document.getElementById("voiceAlertToggle");
+    const testVoiceButton = document.getElementById("testVoiceButton");
+    const resetVoiceCooldownButton = document.getElementById("resetVoiceCooldownButton");
+    const voiceStateText = document.getElementById("voiceStateText");
+
+    const VOICE_DEBOUNCE_MS = 3000;
+    const VOICE_COOLDOWN_MS = 30000;
+    const VOICE_TIDY_RESET_MS = 1500;
+    const VOICE_REPEAT_TIMES = 3;
+
+    let voiceAlertEnabled = voiceAlertToggle.checked;
+    let voiceSpeaking = false;
+    let voiceMessySince = null;
+    let voiceTidySince = null;
+    let voiceCooldownUntil = 0;
+    let voiceRunId = 0;
+    let voiceGapTimer = null;
+
+    function setVoiceBadge(style, label, detailText) {
+      voiceBadge.classList.remove("connected", "error");
+      if (style === "connected") voiceBadge.classList.add("connected");
+      if (style === "error") voiceBadge.classList.add("error");
+      voiceBadge.textContent = label;
+      if (detailText) voiceStateText.textContent = detailText;
+    }
+
+    function cancelVoiceAlert() {
+      voiceRunId += 1;
+      voiceSpeaking = false;
+      if (voiceGapTimer) {
+        window.clearTimeout(voiceGapTimer);
+        voiceGapTimer = null;
+      }
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch {}
+      }
+    }
+
+    function speakFixShoes(times = VOICE_REPEAT_TIMES, onStep = null, onDone = null) {
+      cancelVoiceAlert();
+      const runId = voiceRunId;
+      voiceSpeaking = true;
+      let count = 0;
+
+      function nextSpeak() {
+        if (runId !== voiceRunId) return;
+        count += 1;
+        if (onStep) onStep(count, times);
+
+        if ("speechSynthesis" in window && typeof SpeechSynthesisUtterance === "function") {
+          const utterance = new SpeechSynthesisUtterance("Perbaiki sepatunya");
+          utterance.lang = "id-ID";
+          utterance.rate = 0.95;
+          utterance.pitch = 1.0;
+          utterance.onend = () => {
+            if (runId !== voiceRunId) return;
+            if (count < times) {
+              voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+            } else {
+              voiceSpeaking = false;
+              if (onDone) onDone();
+            }
+          };
+          utterance.onerror = () => {
+            if (runId !== voiceRunId) return;
+            ensureAudioContext();
+            beep();
+            if (count < times) {
+              voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+            } else {
+              voiceSpeaking = false;
+              if (onDone) onDone();
+            }
+          };
+          window.speechSynthesis.speak(utterance);
+        } else {
+          ensureAudioContext();
+          beep();
+          if (count < times) {
+            voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+          } else {
+            voiceSpeaking = false;
+            if (onDone) onDone();
+          }
+        }
+      }
+
+      nextSpeak();
+    }
+
+    function handleVoiceAlertGayaB(isMessy) {
+      if (!voiceAlertEnabled) return;
+      const now = Date.now();
+
+      if (!isMessy) {
+        voiceMessySince = null;
+        if (voiceSpeaking) {
+          cancelVoiceAlert();
+        }
+        if (!voiceTidySince) voiceTidySince = now;
+        if (voiceCooldownUntil === 0 || now - voiceTidySince >= VOICE_TIDY_RESET_MS) {
+          voiceCooldownUntil = 0;
+          setVoiceBadge(
+            "connected",
+            "Siaga (Rapi)",
+            "Sepatu rapi — notifikasi suara berhenti dan siap memantau kembali."
+          );
+        }
+        return;
+      }
+
+      voiceTidySince = null;
+      if (voiceSpeaking) return;
+
+      if (now < voiceCooldownUntil) {
+        const secLeft = Math.ceil((voiceCooldownUntil - now) / 1000);
+        setVoiceBadge(
+          "error",
+          `Cooldown ${secLeft}s`,
+          `Anti-spam aktif — menunggu ${secLeft} detik sebelum mengingatkan lagi jika masih berantakan.`
+        );
+        return;
+      }
+
+      if (!voiceMessySince) voiceMessySince = now;
+      const messyElapsed = now - voiceMessySince;
+      if (messyElapsed < VOICE_DEBOUNCE_MS) {
+        const secLeft = ((VOICE_DEBOUNCE_MS - messyElapsed) / 1000).toFixed(1);
+        setVoiceBadge(
+          "idle",
+          `Tahan ${secLeft}s`,
+          `Sepatu terlihat berantakan — memastikan stabil ${secLeft} detik sebelum bersuara…`
+        );
+        return;
+      }
+
+      voiceMessySince = null;
+      speakFixShoes(
+        VOICE_REPEAT_TIMES,
+        (step, total) => {
+          setVoiceBadge(
+            "error",
+            `Suara ${step}/${total}`,
+            `Memutar peringatan "Perbaiki sepatunya" (${step}/${total})…`
+          );
+        },
+        () => {
+          voiceCooldownUntil = Date.now() + VOICE_COOLDOWN_MS;
+          setVoiceBadge(
+            "error",
+            "Cooldown 30s",
+            "Suara 3x selesai — jeda anti-spam 30 detik. Akan mengingatkan lagi jika masih berantakan."
+          );
+        }
+      );
+    }
+
+    voiceAlertToggle.addEventListener("change", () => {
+      voiceAlertEnabled = voiceAlertToggle.checked;
+      cancelVoiceAlert();
+      voiceMessySince = null;
+      voiceTidySince = null;
+      voiceCooldownUntil = 0;
+      if (voiceAlertEnabled) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        setVoiceBadge(
+          "connected",
+          "Siaga",
+          "Suara anti-spam aktif — berbunyi setelah 3 detik berantakan, lalu jeda 30 detik."
+        );
+      } else {
+        setVoiceBadge(
+          "idle",
+          "Nonaktif",
+          "Suara anti-spam dimatikan (menggunakan nada beep standar saat peringatan)."
+        );
+      }
+    });
+
+    resetVoiceCooldownButton.addEventListener("click", () => {
+      cancelVoiceAlert();
+      voiceMessySince = null;
+      voiceTidySince = null;
+      voiceCooldownUntil = 0;
+      setVoiceBadge(
+        voiceAlertEnabled ? "connected" : "idle",
+        voiceAlertEnabled ? "Siaga" : "Nonaktif",
+        "Jeda cooldown direset."
+      );
+    });
+
+    testVoiceButton.addEventListener("click", () => {
+      ensureAudioContext();
+      speakFixShoes(1, null, () => {
+        if (voiceAlertEnabled) {
+          setVoiceBadge("connected", "Siaga", "Tes suara berhasil. Sistem siap memantau.");
+        }
+      });
+    });
+
     async function pollMobileQrSession() {
       if (!mobileQrSessionId) return;
       const currentSession = mobileQrSessionId;
@@ -971,8 +1243,10 @@
           mobileQrLastSeq = Number(result.frame_seq) || mobileQrLastSeq;
           if (!esp32LiveActive && !stream) {
             if (result.latest.image) showMobileCameraImage(result.latest.image);
-            displayResult(result.latest);
-            message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR).`;
+            if (Number.isFinite(Number(result.latest.prob_berantakan))) {
+              displayResult(result.latest, { suppressAudio: true });
+              message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR) — suara diputar di HP.`;
+            }
           }
         }
       } catch (error) {
@@ -980,7 +1254,7 @@
         setMobileQrBadge("error", "Sesi Terputus");
       }
       if (mobileQrSessionId === currentSession) {
-        mobileQrPollTimer = window.setTimeout(pollMobileQrSession, 500);
+        mobileQrPollTimer = window.setTimeout(pollMobileQrSession, 180);
       }
     }
 
@@ -1042,6 +1316,7 @@
       stopCamera();
       stopEsp32Live(false);
       stopMobileQrSession(false);
+      cancelVoiceAlert();
       if (alarmTimer) window.clearInterval(alarmTimer);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     });

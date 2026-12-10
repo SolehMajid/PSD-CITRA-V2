@@ -5,6 +5,8 @@ Aplikasi web berbasis Flask untuk mengklasifikasikan gambar sepatu menjadi **rap
 ## Fitur
 
 - Klasifikasi citra langsung menggunakan **MobileNetV2** (`model/model_mobilenetv2_sepatu.keras`) dengan akurasi uji **93,75%**.
+- **Notifikasi Suara Anti-Spam (Gaya B)**: Saat sepatu terdeteksi berantakan secara stabil selama **3 detik**, sistem memutar suara **"Perbaiki sepatunya" 3x**, lalu masuk masa jeda (**cooldown 30 detik**) agar tidak spam, dan otomatis berhenti/reset saat sepatu kembali rapi.
+- **Kamera HP via QR Code**: Scan QR langsung dari browser HP tanpa aplikasi tambahan (mendukung lokal `python app.py --https` maupun server universitas `https://`).
 - Uji gambar melalui kamera live atau upload foto.
 - Ambil foto langsung dari **ESP32-CAM ShoeSense** melalui backend Flask.
 - Cari ESP32-CAM otomatis melalui UDP port `4210` atau periksa alamat hotspot (`192.168.4.1`) dan mDNS (`shoesense-cam.local`).
