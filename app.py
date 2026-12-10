@@ -22,8 +22,6 @@ from PIL import Image, ImageOps
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "model" / "model_mobilenetv2_sepatu.keras"
 META_PATH = BASE_DIR / "model" / "model_mobilenetv2_meta.json"
-YOLO_MODEL_PATH = BASE_DIR / "model" / "yolov8n.pt"
-YOLO_PERSON_CONF = 0.35
 DEFAULT_IMG_SIZE = (224, 224)
 DEFAULT_CLASS_NAMES = ["berantakan", "rapi"]
 ESP32_DEFAULT_URL = "http://192.168.4.1"
@@ -42,8 +40,6 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 _model_bundle = None
 _model_lock = threading.Lock()
-_yolo_model = None
-_yolo_lock = threading.Lock()
 _esp32_led_lock = threading.Lock()
 _last_esp32_led_states = {}
 _mobile_sessions_lock = threading.Lock()
@@ -89,60 +85,6 @@ def _get_model_bundle():
                     "class_names": class_names,
                 }
     return _model_bundle
-
-
-def _get_yolo_model():
-    global _yolo_model
-    if _yolo_model is None:
-        with _yolo_lock:
-            if _yolo_model is None:
-                try:
-                    from ultralytics import YOLO
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "Library 'ultralytics' (YOLOv8) belum terpasang. "
-                        "Jalankan: python -m pip install ultralytics"
-                    ) from exc
-                source = str(YOLO_MODEL_PATH) if YOLO_MODEL_PATH.is_file() else "yolov8n.pt"
-                _yolo_model = YOLO(source)
-    return _yolo_model
-
-
-def _detect_person_in_rgb(rgb_image, conf=YOLO_PERSON_CONF):
-    yolo_model = _get_yolo_model()
-    pil_img = Image.fromarray(rgb_image, mode="RGB")
-    with _yolo_lock:
-        results = yolo_model.predict(
-            source=pil_img,
-            classes=[0],
-            conf=float(conf),
-            imgsz=320,
-            verbose=False,
-        )
-    person_count = 0
-    max_conf = 0.0
-    boxes = []
-    if results and results[0].boxes is not None and len(results[0].boxes) > 0:
-        xyxyn = results[0].boxes.xyxyn.cpu().numpy()
-        confs = results[0].boxes.conf.cpu().numpy().ravel()
-        person_count = int(len(confs))
-        max_conf = float(np.max(confs))
-        for coords, score in zip(xyxyn, confs):
-            boxes.append(
-                {
-                    "x1": round(float(coords[0]), 4),
-                    "y1": round(float(coords[1]), 4),
-                    "x2": round(float(coords[2]), 4),
-                    "y2": round(float(coords[3]), 4),
-                    "conf": round(float(score), 4),
-                }
-            )
-    return {
-        "person_detected": person_count > 0,
-        "person_count": person_count,
-        "max_confidence": round(max_conf, 4),
-        "boxes": boxes,
-    }
 
 
 def _decode_image_data_uri(data_uri):
@@ -422,7 +364,6 @@ def _get_or_create_mobile_session(session_id):
                 "created_at": now,
                 "updated_at": now,
                 "connected": False,
-                "auto_person_mode": False,
                 "frame_seq": 0,
                 "latest": None,
             }
@@ -538,60 +479,6 @@ def mobile_cam_upload_frame(session_id):
     except ValueError as exc:
         return jsonify(status="error", error=str(exc)), 400
 
-    with _mobile_sessions_lock:
-        existing_session = _mobile_sessions.get(session_id)
-        auto_person_mode = bool(
-            existing_session.get("auto_person_mode", False)
-            if existing_session
-            else False
-        )
-
-    if auto_person_mode:
-        try:
-            person_info = _detect_person_in_rgb(rgb_image)
-        except Exception as exc:
-            return jsonify(
-                status="error", error=f"Gagal mendeteksi manusia (YOLO): {exc}"
-            ), 500
-
-        now = time.time()
-        with _mobile_sessions_lock:
-            _cleanup_mobile_sessions_locked(now)
-            session = _mobile_sessions.get(session_id)
-            if session is None:
-                session = {
-                    "created_at": now,
-                    "updated_at": now,
-                    "connected": True,
-                    "auto_person_mode": True,
-                    "frame_seq": 0,
-                    "latest": None,
-                }
-                _mobile_sessions[session_id] = session
-            session["connected"] = True
-            session["updated_at"] = now
-            session["frame_seq"] += 1
-            frame_seq = session["frame_seq"]
-            session["latest"] = {
-                "image": payload["image"],
-                "auto_person_mode": True,
-                "person_detected": person_info["person_detected"],
-                "person_count": person_info["person_count"],
-                "max_confidence": person_info["max_confidence"],
-                "boxes": person_info["boxes"],
-                "timestamp": now,
-            }
-
-        return jsonify(
-            status="success",
-            frame_seq=frame_seq,
-            auto_person_mode=True,
-            person_detected=person_info["person_detected"],
-            person_count=person_info["person_count"],
-            max_confidence=person_info["max_confidence"],
-            boxes=person_info["boxes"],
-        )
-
     try:
         class_probabilities = _predict_rgb_image(rgb_image)
     except FileNotFoundError as exc:
@@ -608,7 +495,6 @@ def mobile_cam_upload_frame(session_id):
                 "created_at": now,
                 "updated_at": now,
                 "connected": True,
-                "auto_person_mode": False,
                 "frame_seq": 0,
                 "latest": None,
             }
@@ -619,7 +505,6 @@ def mobile_cam_upload_frame(session_id):
         frame_seq = session["frame_seq"]
         session["latest"] = {
             "image": payload["image"],
-            "auto_person_mode": False,
             "prob_berantakan": class_probabilities["berantakan"],
             "prob_rapi": class_probabilities["rapi"],
             "timestamp": now,
@@ -628,49 +513,9 @@ def mobile_cam_upload_frame(session_id):
     return jsonify(
         status="success",
         frame_seq=frame_seq,
-        auto_person_mode=False,
         prob_berantakan=class_probabilities["berantakan"],
         prob_rapi=class_probabilities["rapi"],
     )
-
-
-@app.post("/mobile-cam/<session_id>/mode")
-def mobile_cam_set_mode(session_id):
-    if not session_id or len(session_id) > 32 or not session_id.isalnum():
-        return jsonify(status="error", error="ID sesi tidak valid."), 400
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify(status="error", error="Payload JSON tidak valid."), 400
-    auto_mode = bool(payload.get("auto_person_mode", False))
-    session = _get_or_create_mobile_session(session_id)
-    with _mobile_sessions_lock:
-        session["auto_person_mode"] = auto_mode
-        session["updated_at"] = time.time()
-    return jsonify(status="success", auto_person_mode=auto_mode)
-
-
-@app.post("/detect-person")
-def detect_person():
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or "image" not in payload:
-        return jsonify(
-            status="error", error="Payload JSON harus memiliki field 'image'."
-        ), 400
-    try:
-        rgb_image = _decode_image_data_uri(payload["image"])
-        conf = float(payload.get("conf", YOLO_PERSON_CONF))
-        conf = max(0.1, min(0.95, conf))
-    except (TypeError, ValueError) as exc:
-        return jsonify(status="error", error=str(exc)), 400
-
-    try:
-        person_info = _detect_person_in_rgb(rgb_image, conf=conf)
-    except Exception as exc:
-        return jsonify(
-            status="error", error=f"Gagal mendeteksi manusia (YOLO): {exc}"
-        ), 500
-
-    return jsonify(status="success", **person_info)
 
 
 @app.get("/mobile-cam/<session_id>/latest")
@@ -837,46 +682,11 @@ def capture_predict_esp32():
     return jsonify(status="success", **result)
 
 
-@app.post("/esp32/capture-person")
-def capture_person_esp32():
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict):
-        return jsonify(status="error", error="Payload JSON tidak valid."), 400
-
-    try:
-        base_url = _normalize_esp32_url(payload.get("url", ESP32_DEFAULT_URL))
-    except ValueError as exc:
-        return jsonify(status="error", error=str(exc)), 400
-
-    try:
-        content_type, image_bytes = _esp32_get(base_url + "/capture")
-        if "image/jpeg" not in content_type.lower():
-            raise ValueError("Endpoint /capture ESP32 tidak mengirim JPEG.")
-        if len(image_bytes) > MAX_ESP32_IMAGE_BYTES:
-            raise ValueError("Ukuran gambar ESP32 melebihi batas 10 MB.")
-        rgb_image = _decode_image_bytes(image_bytes)
-    except ValueError as exc:
-        return jsonify(status="error", error=str(exc)), 502
-
-    try:
-        person_info = _detect_person_in_rgb(rgb_image)
-    except Exception as exc:
-        return jsonify(
-            status="error", error=f"Gagal mendeteksi manusia (YOLO): {exc}"
-        ), 500
-
-    return jsonify(
-        status="success",
-        image=base64.b64encode(image_bytes).decode("ascii"),
-        **person_info,
-    )
-
-
 @app.errorhandler(404)
 def handle_not_found(exc):
     if (
         request.path.startswith("/esp32/")
-        or request.path in ("/predict", "/detect-person")
+        or request.path == "/predict"
         or request.path.startswith("/mobile-cam/")
     ):
         return jsonify(
@@ -890,7 +700,7 @@ def handle_not_found(exc):
 def handle_unexpected_error(exc):
     if (
         request.path.startswith("/esp32/")
-        or request.path in ("/predict", "/detect-person")
+        or request.path == "/predict"
         or request.path.startswith("/mobile-cam/")
     ):
         return jsonify(
@@ -965,11 +775,6 @@ def _warmup_models_async():
             print("[Warmup] MobileNetV2 siap di RAM.")
         except Exception as exc:
             print(f"[Warmup] MobileNetV2 dilewati: {exc}")
-        try:
-            _get_yolo_model()
-            print("[Warmup] YOLOv8n siap di RAM.")
-        except Exception:
-            pass
 
     threading.Thread(target=_worker, daemon=True).start()
 

@@ -124,14 +124,6 @@
       transition: border-color .2s, box-shadow .2s;
     }
     .video-frame video, .video-frame img { width: 100%; height: 100%; }
-    .bbox-overlay {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 2;
-    }
     .video-frame video { object-fit: cover; display: none; }
     .video-frame img {
       width: auto;
@@ -356,7 +348,6 @@
         <div class="video-frame" id="videoFrame">
           <video id="camera" autoplay playsinline muted></video>
           <img id="preview" alt="Pratinjau foto yang diuji">
-          <canvas class="bbox-overlay" id="bboxOverlay" aria-hidden="true"></canvas>
           <div class="placeholder" id="placeholder">Sambungkan Wi-Fi laptop ke <strong>ShoeSense-CAM</strong> (atau Wi-Fi kelas yang sama), lalu klik <strong>Mulai Live ESP32</strong> atau <strong>Ambil Foto &amp; Prediksi dari ESP32</strong>.</div>
           <span class="frame-label" id="frameLabel">ESP32-CAM SIAP</span>
         </div>
@@ -434,21 +425,21 @@
           </div>
         </section>
 
-        <section class="card yolo-card" aria-label="Mode Auto YOLO Deteksi Manusia">
+        <section class="card yolo-card" aria-label="Notifikasi Suara Anti-Spam">
           <div class="qr-head">
-            <h2 class="section-heading">Mode Auto YOLO (Manusia)</h2>
-            <span class="conn-pill" id="autoYoloBadge">Nonaktif</span>
+            <h2 class="section-heading">Notifikasi Suara</h2>
+            <span class="conn-pill connected" id="voiceBadge">Siaga</span>
           </div>
-          <p>Saat manusia ada, deteksi sepatu dijeda. Saat manusia pergi, sistem otomatis capture, cek sepatu, dan memutar suara <strong>"Perbaiki sepatunya" 3x</strong> jika berantakan (Opsi B).</p>
-          <label class="yolo-toggle-row" for="autoYoloToggle">
-            <span>Aktifkan Deteksi Manusia (YOLOv8)</span>
-            <input id="autoYoloToggle" type="checkbox">
+          <p>Saat sepatu berantakan stabil <strong>3 detik</strong>, sistem memutar suara <strong>"Perbaiki sepatunya" 3x</strong> lalu jeda <strong>cooldown 30 detik</strong> agar tidak spam.</p>
+          <label class="yolo-toggle-row" for="voiceAlertToggle">
+            <span>Aktifkan Suara Anti-Spam</span>
+            <input id="voiceAlertToggle" type="checkbox" checked>
           </label>
           <div class="yolo-actions">
-            <button class="secondary" id="autoYoloCheckNowButton" type="button" disabled>Cek Sepatu Sekarang</button>
             <button class="secondary" id="testVoiceButton" type="button">Tes Suara</button>
+            <button class="secondary" id="resetVoiceCooldownButton" type="button">Reset Jeda</button>
           </div>
-          <p class="yolo-state" id="autoYoloStateText">Aktifkan toggle di atas lalu jalankan Kamera Laptop atau Kamera HP (QR).</p>
+          <p class="yolo-state" id="voiceStateText">Siaga — suara akan berbunyi otomatis jika sepatu berantakan stabil 3 detik.</p>
         </section>
       </aside>
     </div>
@@ -460,8 +451,6 @@
     const preview = document.getElementById("preview");
     const placeholder = document.getElementById("placeholder");
     const frame = document.getElementById("videoFrame");
-    const bboxOverlay = document.getElementById("bboxOverlay");
-    const bboxCtx = bboxOverlay.getContext("2d");
     const frameLabel = document.getElementById("frameLabel");
     const startButton = document.getElementById("startButton");
     const stopButton = document.getElementById("stopButton");
@@ -528,7 +517,7 @@
       oscillator.stop(audioContext.currentTime + 0.23);
     }
 
-    function updateWarning(probabilityValue, suppressBeep = false) {
+    function updateWarning(probabilityValue) {
       const warning = probabilityValue >= Number(threshold.value) / 100;
       statusCard.classList.toggle("warning", warning);
       statusCard.classList.toggle("safe", !warning);
@@ -538,10 +527,16 @@
         ? "PERINGATAN: SEPATU BERANTAKAN!"
         : "AMAN: SEPATU RAPI";
 
-      if (suppressBeep) {
+      if (voiceAlertEnabled) {
         if (alarmTimer) window.clearInterval(alarmTimer);
         alarmTimer = null;
+        if (warning && !isWarning && "vibrate" in navigator) {
+          navigator.vibrate([250, 120, 250]);
+        } else if (!warning && isWarning && "vibrate" in navigator) {
+          navigator.vibrate(0);
+        }
         isWarning = warning;
+        handleVoiceAlertGayaB(warning);
         return;
       }
 
@@ -558,14 +553,14 @@
       isWarning = warning;
     }
 
-    function displayResult(result, options = {}) {
+    function displayResult(result) {
       const value = Number(result.prob_berantakan);
       if (!Number.isFinite(value)) throw new Error("Respons model tidak memuat probabilitas yang valid.");
       const percent = Math.max(0, Math.min(100, value * 100));
       probability.textContent = percent.toFixed(1) + "%";
       meterFill.style.width = percent + "%";
       meter.setAttribute("aria-valuenow", percent.toFixed(1));
-      updateWarning(value, Boolean(options.suppressBeep));
+      updateWarning(value);
       if (result.led_state === "on" || result.led_state === "off") {
         ledStatusText.textContent = result.led_state.toUpperCase();
       }
@@ -751,7 +746,6 @@
       if (preview.style.display === "block" && frameLabel.textContent === "LIVE ESP32-CAM") {
         frameLabel.textContent = "FOTO DARI ESP32-CAM";
       }
-      clearPersonBoxes();
       if (wasActive && updateMessage) {
         message.textContent = "Live ESP32-CAM dihentikan.";
       }
@@ -762,32 +756,6 @@
       const startedAt = performance.now();
       esp32AbortController = new AbortController();
       try {
-        if (autoYoloEnabled) {
-          const response = await fetch("/esp32/capture-person", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: esp32Url.value }),
-            signal: esp32AbortController.signal
-          });
-          const result = await parseJsonResponse(response);
-          if (!esp32LiveActive) return;
-          if (!response.ok || result.status !== "success") {
-            throw new Error(result.error || "Deteksi manusia dari ESP32-CAM gagal.");
-          }
-          if (result.image) showEsp32Image(result.image, true);
-          esp32ConsecutiveErrors = 0;
-          setEsp32Badge("connected", "ESP32: Live Auto YOLO");
-          const dataUri = "data:image/jpeg;base64," + result.image;
-          handleAutoYoloObservation(
-            Boolean(result.person_detected),
-            Number(result.person_count || 0),
-            dataUri,
-            result.boxes || []
-          );
-          esp32LiveTimer = window.setTimeout(runEsp32LiveLoop, 180);
-          return;
-        }
-
         const response = await fetch("/esp32/capture-predict", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -885,11 +853,7 @@
       requestInFlight = true;
       try {
         const imageData = drawFrameAtModelSize(camera, camera.videoWidth, camera.videoHeight);
-        if (autoYoloEnabled) {
-          await analyzeFrameWithAutoYolo(imageData);
-        } else {
-          await sendImage(imageData);
-        }
+        await sendImage(imageData);
       } catch (error) {
         showError(error.message);
       } finally {
@@ -908,7 +872,6 @@
         frameLabel.textContent = "ESP32-CAM SIAP";
         placeholder.style.display = "block";
       }
-      clearPersonBoxes();
       startButton.disabled = false;
       stopButton.disabled = true;
     }
@@ -1052,34 +1015,36 @@
       }
     }
 
-    const autoYoloBadge = document.getElementById("autoYoloBadge");
-    const autoYoloToggle = document.getElementById("autoYoloToggle");
-    const autoYoloCheckNowButton = document.getElementById("autoYoloCheckNowButton");
+    const voiceBadge = document.getElementById("voiceBadge");
+    const voiceAlertToggle = document.getElementById("voiceAlertToggle");
     const testVoiceButton = document.getElementById("testVoiceButton");
-    const autoYoloStateText = document.getElementById("autoYoloStateText");
+    const resetVoiceCooldownButton = document.getElementById("resetVoiceCooldownButton");
+    const voiceStateText = document.getElementById("voiceStateText");
 
-    const PERSON_ABSENT_DEBOUNCE_MS = 2500;
-    const AUTO_RECHECK_DELAY_MS = 5000;
+    const VOICE_DEBOUNCE_MS = 3000;
+    const VOICE_COOLDOWN_MS = 30000;
+    const VOICE_TIDY_RESET_MS = 1500;
+    const VOICE_REPEAT_TIMES = 3;
 
-    let autoYoloEnabled = false;
-    let autoYoloState = "STANDBY"; // STANDBY | PERSON_PRESENT | CHECKING | ALERTING | WAITING_RECHECK
-    let personAbsentSince = null;
-    let autoRecheckReadyAt = 0;
-    let autoShoeCheckInFlight = false;
-    let autoLastImageData = null;
+    let voiceAlertEnabled = voiceAlertToggle.checked;
+    let voiceSpeaking = false;
+    let voiceMessySince = null;
+    let voiceTidySince = null;
+    let voiceCooldownUntil = 0;
     let voiceRunId = 0;
     let voiceGapTimer = null;
 
-    function setAutoYoloBadge(style, label, detailText) {
-      autoYoloBadge.classList.remove("connected", "error");
-      if (style === "connected") autoYoloBadge.classList.add("connected");
-      if (style === "error") autoYoloBadge.classList.add("error");
-      autoYoloBadge.textContent = label;
-      if (detailText) autoYoloStateText.textContent = detailText;
+    function setVoiceBadge(style, label, detailText) {
+      voiceBadge.classList.remove("connected", "error");
+      if (style === "connected") voiceBadge.classList.add("connected");
+      if (style === "error") voiceBadge.classList.add("error");
+      voiceBadge.textContent = label;
+      if (detailText) voiceStateText.textContent = detailText;
     }
 
     function cancelVoiceAlert() {
       voiceRunId += 1;
+      voiceSpeaking = false;
       if (voiceGapTimer) {
         window.clearTimeout(voiceGapTimer);
         voiceGapTimer = null;
@@ -1089,9 +1054,10 @@
       }
     }
 
-    function speakFixShoes(times = 3, onStep = null, onDone = null) {
+    function speakFixShoes(times = VOICE_REPEAT_TIMES, onStep = null, onDone = null) {
       cancelVoiceAlert();
       const runId = voiceRunId;
+      voiceSpeaking = true;
       let count = 0;
 
       function nextSpeak() {
@@ -1108,8 +1074,9 @@
             if (runId !== voiceRunId) return;
             if (count < times) {
               voiceGapTimer = window.setTimeout(nextSpeak, 1100);
-            } else if (onDone) {
-              onDone();
+            } else {
+              voiceSpeaking = false;
+              if (onDone) onDone();
             }
           };
           utterance.onerror = () => {
@@ -1118,8 +1085,9 @@
             beep();
             if (count < times) {
               voiceGapTimer = window.setTimeout(nextSpeak, 1100);
-            } else if (onDone) {
-              onDone();
+            } else {
+              voiceSpeaking = false;
+              if (onDone) onDone();
             }
           };
           window.speechSynthesis.speak(utterance);
@@ -1128,8 +1096,9 @@
           beep();
           if (count < times) {
             voiceGapTimer = window.setTimeout(nextSpeak, 1100);
-          } else if (onDone) {
-            onDone();
+          } else {
+            voiceSpeaking = false;
+            if (onDone) onDone();
           }
         }
       }
@@ -1137,291 +1106,115 @@
       nextSpeak();
     }
 
-    async function runAutoShoeCheck(imageData) {
-      if (!imageData || autoShoeCheckInFlight || !autoYoloEnabled) return;
-      autoShoeCheckInFlight = true;
-      autoYoloState = "CHECKING";
-      setAutoYoloBadge("idle", "Cek Sepatu…", "Manusia tidak terdeteksi — mengambil foto & memeriksa kerapian sepatu (MobileNetV2)…");
-      try {
-        const response = await fetch("/predict", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ image: imageData })
-        });
-        const result = await parseJsonResponse(response);
-        if (!response.ok || result.status !== "success") {
-          throw new Error(result.error || "Prediksi sepatu gagal.");
-        }
-        if (!autoYoloEnabled || autoYoloState === "PERSON_PRESENT") return;
+    function handleVoiceAlertGayaB(isMessy) {
+      if (!voiceAlertEnabled) return;
+      const now = Date.now();
 
-        displayResult(result, { suppressBeep: true });
-        const probMessy = Number(result.prob_berantakan);
-        const isMessy = probMessy >= Number(threshold.value) / 100;
-
-        if (esp32LiveActive) {
-          const desiredLed = isMessy ? "on" : "off";
-          fetch("/esp32/led", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: esp32Url.value, state: desiredLed })
-          })
-            .then(r => r.json())
-            .then(d => {
-              if (d && d.status === "success") {
-                ledStatusText.textContent = desiredLed.toUpperCase();
-              }
-            })
-            .catch(() => {});
-        }
-
-        if (!isMessy) {
-          autoYoloState = "STANDBY";
-          personAbsentSince = null;
-          setAutoYoloBadge(
-            "connected",
-            "STANDBY (RAPI)",
-            "Sepatu terdeteksi RAPI. Sistem kembali STANDBY menunggu manusia berikutnya."
-          );
-          message.textContent = "Auto YOLO: Sepatu RAPI — kembali STANDBY.";
-        } else {
-          autoYoloState = "ALERTING";
-          message.textContent = "Auto YOLO: Sepatu BERANTAKAN! Memutar notifikasi suara 3x…";
-          speakFixShoes(
-            3,
-            (step, total) => {
-              if (!autoYoloEnabled || autoYoloState !== "ALERTING") return;
-              setAutoYoloBadge(
-                "error",
-                `Suara ${step}/${total}`,
-                `Sepatu BERANTAKAN! Memutar suara "Perbaiki sepatunya" (${step}/${total})…`
-              );
-            },
-            () => {
-              if (!autoYoloEnabled || autoYoloState !== "ALERTING") return;
-              autoYoloState = "WAITING_RECHECK";
-              autoRecheckReadyAt = Date.now() + AUTO_RECHECK_DELAY_MS;
-              setAutoYoloBadge(
-                "error",
-                "Cek Ulang 5 dtk",
-                "Suara 3x selesai. Akan memeriksa ulang sepatu dalam 5 detik (atau berhenti jika manusia datang)."
-              );
-            }
-          );
-        }
-      } catch (error) {
-        if (autoYoloEnabled) {
-          autoYoloState = "STANDBY";
-          setAutoYoloBadge("error", "Error Cek", "Gagal memeriksa sepatu: " + error.message);
-          showError(error.message);
-        }
-      } finally {
-        autoShoeCheckInFlight = false;
-      }
-    }
-
-    function clearPersonBoxes() {
-      bboxOverlay.width = frame.clientWidth || 1;
-      bboxOverlay.height = frame.clientHeight || 1;
-      bboxCtx.clearRect(0, 0, bboxOverlay.width, bboxOverlay.height);
-    }
-
-    function drawPersonBoxes(boxes) {
-      const fw = frame.clientWidth || 1;
-      const fh = frame.clientHeight || 1;
-      bboxOverlay.width = fw;
-      bboxOverlay.height = fh;
-      bboxCtx.clearRect(0, 0, fw, fh);
-
-      if (!autoYoloEnabled || !Array.isArray(boxes) || boxes.length === 0) return;
-
-      let offsetX = 0;
-      let offsetY = 0;
-      let drawW = fw;
-      let drawH = fh;
-
-      if (camera.style.display === "block" && camera.videoWidth > 0 && camera.videoHeight > 0) {
-        const scale = Math.max(fw / camera.videoWidth, fh / camera.videoHeight);
-        drawW = camera.videoWidth * scale;
-        drawH = camera.videoHeight * scale;
-        offsetX = (fw - drawW) / 2;
-        offsetY = (fh - drawH) / 2;
-      } else if (preview.style.display === "block") {
-        const frameRect = frame.getBoundingClientRect();
-        const imgRect = preview.getBoundingClientRect();
-        if (imgRect.width > 0 && imgRect.height > 0) {
-          offsetX = imgRect.left - frameRect.left;
-          offsetY = imgRect.top - frameRect.top;
-          drawW = imgRect.width;
-          drawH = imgRect.height;
-        }
-      }
-
-      bboxCtx.lineWidth = 3;
-      bboxCtx.font = "700 13px Inter, system-ui, sans-serif";
-
-      for (const box of boxes) {
-        const x1 = offsetX + Number(box.x1) * drawW;
-        const y1 = offsetY + Number(box.y1) * drawH;
-        const x2 = offsetX + Number(box.x2) * drawW;
-        const y2 = offsetY + Number(box.y2) * drawH;
-        const bw = Math.max(4, x2 - x1);
-        const bh = Math.max(4, y2 - y1);
-
-        bboxCtx.strokeStyle = "#38e8a6";
-        bboxCtx.fillStyle = "rgba(56, 232, 166, 0.12)";
-        bboxCtx.fillRect(x1, y1, bw, bh);
-        bboxCtx.strokeRect(x1, y1, bw, bh);
-
-        const confPct = Math.round((Number(box.conf) || 0) * 100);
-        const label = `Manusia ${confPct}%`;
-        const textW = bboxCtx.measureText(label).width;
-        const tagH = 22;
-        const tagX = Math.max(4, Math.min(x1, fw - textW - 16));
-        const tagY = y1 >= tagH + 4 ? y1 - tagH - 2 : y1 + 4;
-
-        bboxCtx.fillStyle = "rgba(8, 22, 20, 0.88)";
-        bboxCtx.fillRect(tagX, tagY, textW + 14, tagH);
-        bboxCtx.strokeStyle = "#38e8a6";
-        bboxCtx.lineWidth = 1.5;
-        bboxCtx.strokeRect(tagX, tagY, textW + 14, tagH);
-        bboxCtx.fillStyle = "#7ef7c7";
-        bboxCtx.fillText(label, tagX + 7, tagY + 15);
-        bboxCtx.lineWidth = 3;
-      }
-    }
-
-    function handleAutoYoloObservation(personDetected, personCount, imageData, boxes = []) {
-      if (!autoYoloEnabled) return;
-      autoLastImageData = imageData;
-      drawPersonBoxes(personDetected ? boxes : []);
-
-      if (personDetected) {
-        if (autoYoloState === "ALERTING") {
+      if (!isMessy) {
+        voiceMessySince = null;
+        if (voiceSpeaking) {
           cancelVoiceAlert();
         }
-        autoYoloState = "PERSON_PRESENT";
-        personAbsentSince = null;
-        autoRecheckReadyAt = 0;
-        setAutoYoloBadge(
-          "connected",
-          `Manusia (${personCount})`,
-          `Manusia terdeteksi (${personCount}) — deteksi sepatu dijeda sampai area kosong.`
+        if (!voiceTidySince) voiceTidySince = now;
+        if (voiceCooldownUntil === 0 || now - voiceTidySince >= VOICE_TIDY_RESET_MS) {
+          voiceCooldownUntil = 0;
+          setVoiceBadge(
+            "connected",
+            "Siaga (Rapi)",
+            "Sepatu rapi — notifikasi suara berhenti dan siap memantau kembali."
+          );
+        }
+        return;
+      }
+
+      voiceTidySince = null;
+      if (voiceSpeaking) return;
+
+      if (now < voiceCooldownUntil) {
+        const secLeft = Math.ceil((voiceCooldownUntil - now) / 1000);
+        setVoiceBadge(
+          "error",
+          `Cooldown ${secLeft}s`,
+          `Anti-spam aktif — menunggu ${secLeft} detik sebelum mengingatkan lagi jika masih berantakan.`
         );
-        message.textContent = "Auto YOLO: Manusia terdeteksi — deteksi sepatu PAUSE.";
         return;
       }
 
-      if (autoYoloState === "PERSON_PRESENT") {
-        if (!personAbsentSince) personAbsentSince = Date.now();
-        const elapsed = Date.now() - personAbsentSince;
-        if (elapsed >= PERSON_ABSENT_DEBOUNCE_MS) {
-          personAbsentSince = null;
-          runAutoShoeCheck(imageData);
-        } else {
-          const remaining = ((PERSON_ABSENT_DEBOUNCE_MS - elapsed) / 1000).toFixed(1);
-          setAutoYoloBadge(
-            "idle",
-            `Capture ${remaining}s`,
-            `Manusia tidak terdeteksi — akan capture & cek sepatu dalam ${remaining} detik…`
-          );
-        }
-        return;
-      }
-
-      if (autoYoloState === "WAITING_RECHECK") {
-        const remainingMs = autoRecheckReadyAt - Date.now();
-        if (remainingMs <= 0) {
-          runAutoShoeCheck(imageData);
-        } else {
-          const sec = Math.ceil(remainingMs / 1000);
-          setAutoYoloBadge(
-            "error",
-            `Cek Ulang ${sec}s`,
-            `Masih berantakan — cek ulang otomatis dalam ${sec} detik (jeda jika manusia datang).`
-          );
-        }
-        return;
-      }
-
-      if (autoYoloState === "STANDBY") {
-        setAutoYoloBadge(
+      if (!voiceMessySince) voiceMessySince = now;
+      const messyElapsed = now - voiceMessySince;
+      if (messyElapsed < VOICE_DEBOUNCE_MS) {
+        const secLeft = ((VOICE_DEBOUNCE_MS - messyElapsed) / 1000).toFixed(1);
+        setVoiceBadge(
           "idle",
-          "STANDBY",
-          "Area kosong (STANDBY). Menunggu manusia datang lalu pergi untuk cek sepatu."
+          `Tahan ${secLeft}s`,
+          `Sepatu terlihat berantakan — memastikan stabil ${secLeft} detik sebelum bersuara…`
         );
+        return;
       }
-    }
 
-    async function analyzeFrameWithAutoYolo(imageData) {
-      const response = await fetch("/detect-person", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image: imageData })
-      });
-      const result = await parseJsonResponse(response);
-      if (!response.ok || result.status !== "success") {
-        throw new Error(result.error || "Deteksi manusia (YOLO) gagal.");
-      }
-      handleAutoYoloObservation(
-        Boolean(result.person_detected),
-        Number(result.person_count || 0),
-        imageData,
-        result.boxes || []
+      voiceMessySince = null;
+      speakFixShoes(
+        VOICE_REPEAT_TIMES,
+        (step, total) => {
+          setVoiceBadge(
+            "error",
+            `Suara ${step}/${total}`,
+            `Memutar peringatan "Perbaiki sepatunya" (${step}/${total})…`
+          );
+        },
+        () => {
+          voiceCooldownUntil = Date.now() + VOICE_COOLDOWN_MS;
+          setVoiceBadge(
+            "error",
+            "Cooldown 30s",
+            "Suara 3x selesai — jeda anti-spam 30 detik. Akan mengingatkan lagi jika masih berantakan."
+          );
+        }
       );
     }
 
-    async function syncMobileSessionAutoMode() {
-      if (!mobileQrSessionId) return;
-      try {
-        await fetch(`/mobile-cam/${encodeURIComponent(mobileQrSessionId)}/mode`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ auto_person_mode: autoYoloEnabled })
-        });
-      } catch {}
-    }
-
-    autoYoloToggle.addEventListener("change", () => {
-      autoYoloEnabled = autoYoloToggle.checked;
+    voiceAlertToggle.addEventListener("change", () => {
+      voiceAlertEnabled = voiceAlertToggle.checked;
       cancelVoiceAlert();
-      clearPersonBoxes();
-      personAbsentSince = null;
-      autoRecheckReadyAt = 0;
-      autoYoloState = "STANDBY";
-      autoYoloCheckNowButton.disabled = !autoYoloEnabled;
-      if (autoYoloEnabled) {
+      voiceMessySince = null;
+      voiceTidySince = null;
+      voiceCooldownUntil = 0;
+      if (voiceAlertEnabled) {
         if (alarmTimer) window.clearInterval(alarmTimer);
         alarmTimer = null;
-        setAutoYoloBadge(
-          "idle",
-          "STANDBY",
-          "Mode Auto YOLO aktif. Menunggu manusia terdeteksi di Kamera Laptop atau Kamera HP (QR)."
+        setVoiceBadge(
+          "connected",
+          "Siaga",
+          "Suara anti-spam aktif — berbunyi setelah 3 detik berantakan, lalu jeda 30 detik."
         );
       } else {
-        setAutoYoloBadge(
+        setVoiceBadge(
           "idle",
           "Nonaktif",
-          "Mode Auto YOLO nonaktif. Deteksi berjalan secara normal."
+          "Suara anti-spam dimatikan (menggunakan nada beep standar saat peringatan)."
         );
       }
-      syncMobileSessionAutoMode();
     });
 
-    autoYoloCheckNowButton.addEventListener("click", () => {
-      if (!autoYoloEnabled) return;
-      if (stream && camera.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-        const img = drawFrameAtModelSize(camera, camera.videoWidth, camera.videoHeight);
-        runAutoShoeCheck(img);
-      } else if (autoLastImageData) {
-        runAutoShoeCheck(autoLastImageData);
-      } else {
-        showError("Belum ada frame kamera yang tersedia. Jalankan Kamera Laptop atau Kamera HP (QR) terlebih dahulu.");
-      }
+    resetVoiceCooldownButton.addEventListener("click", () => {
+      cancelVoiceAlert();
+      voiceMessySince = null;
+      voiceTidySince = null;
+      voiceCooldownUntil = 0;
+      setVoiceBadge(
+        voiceAlertEnabled ? "connected" : "idle",
+        voiceAlertEnabled ? "Siaga" : "Nonaktif",
+        "Jeda cooldown direset."
+      );
     });
 
     testVoiceButton.addEventListener("click", () => {
       ensureAudioContext();
-      speakFixShoes(1);
+      speakFixShoes(1, null, () => {
+        if (voiceAlertEnabled) {
+          setVoiceBadge("connected", "Siaga", "Tes suara berhasil. Sistem siap memantau.");
+        }
+      });
     });
 
     async function pollMobileQrSession() {
@@ -1443,14 +1236,7 @@
           mobileQrLastSeq = Number(result.frame_seq) || mobileQrLastSeq;
           if (!esp32LiveActive && !stream) {
             if (result.latest.image) showMobileCameraImage(result.latest.image);
-            if (autoYoloEnabled && result.latest.auto_person_mode) {
-              handleAutoYoloObservation(
-                Boolean(result.latest.person_detected),
-                Number(result.latest.person_count || 0),
-                result.latest.image,
-                result.latest.boxes || []
-              );
-            } else if (Number.isFinite(Number(result.latest.prob_berantakan))) {
+            if (Number.isFinite(Number(result.latest.prob_berantakan))) {
               displayResult(result.latest);
               message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR).`;
             }
@@ -1486,9 +1272,6 @@
           ? "HTTPS aktif — kamera live HP siap digunakan langsung setelah scan QR."
           : "Mode HTTP: di HP gunakan tombol 'Ambil Foto (Kamera Bawaan)' atau jalankan server via HTTPS untuk kamera live.";
         message.textContent = "QR Kamera HP siap. Scan QR menggunakan kamera ponsel.";
-        if (autoYoloEnabled) {
-          await syncMobileSessionAutoMode();
-        }
         pollMobileQrSession();
       } catch (error) {
         startMobileQrButton.disabled = false;

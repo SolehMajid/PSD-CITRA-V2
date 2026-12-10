@@ -178,11 +178,6 @@
       <span class="pill" id="connPill">Sesi {{ session_id }}</span>
     </div>
 
-    <p class="notice" id="httpsNotice">
-      Browser HP memblokir <strong>Kamera Live</strong> pada alamat <code>http://</code>.
-      Gunakan tombol <strong>Ambil Foto (Kamera Bawaan)</strong> di bawah, atau akses server melalui <code>https://</code> untuk mode live otomatis.
-    </p>
-
     <div class="viewer" id="viewer">
       <video id="video" autoplay playsinline muted></video>
       <img id="preview" alt="Foto yang dikirim ke server">
@@ -195,6 +190,11 @@
       <p class="result-label" id="resultLabel">Menunggu gambar…</p>
       <span class="result-prob" id="resultProb">—</span>
     </div>
+
+    <p class="notice" id="httpsNotice">
+      <strong>Kamera Live diblokir browser</strong> karena halaman ini dibuka lewat <code>http://</code>.
+      Jalankan <code>python app.py --https</code> lalu buka <code>https://...</code>, atau klik tombol biru <strong>Ambil Foto</strong> di bawah.
+    </p>
 
     <div class="controls">
       <button class="primary" id="startLiveBtn" type="button">Mulai Live Kamera</button>
@@ -252,17 +252,6 @@
     }
 
     function updatePredictionUI(result) {
-      if (result.auto_person_mode) {
-        const hasPerson = Boolean(result.person_detected);
-        const count = Number(result.person_count || 0);
-        resultBar.classList.toggle("warning", false);
-        resultBar.classList.toggle("safe", !hasPerson);
-        resultLabel.textContent = hasPerson
-          ? `MANUSIA ADA (${count}) • PAUSE`
-          : "AREA KOSONG • SIAP CEK";
-        resultProb.textContent = "Mode Auto YOLO";
-        return;
-      }
       const probBerantakan = Number(result.prob_berantakan);
       const percent = Math.max(0, Math.min(100, probBerantakan * 100));
       const isMessy = probBerantakan >= 0.5;
