@@ -252,6 +252,17 @@
     }
 
     function updatePredictionUI(result) {
+      if (result.auto_person_mode) {
+        const hasPerson = Boolean(result.person_detected);
+        const count = Number(result.person_count || 0);
+        resultBar.classList.toggle("warning", false);
+        resultBar.classList.toggle("safe", !hasPerson);
+        resultLabel.textContent = hasPerson
+          ? `MANUSIA ADA (${count}) • PAUSE`
+          : "AREA KOSONG • SIAP CEK";
+        resultProb.textContent = "Mode Auto YOLO";
+        return;
+      }
       const probBerantakan = Number(result.prob_berantakan);
       const percent = Math.max(0, Math.min(100, probBerantakan * 100));
       const isMessy = probBerantakan >= 0.5;
@@ -281,12 +292,12 @@
     function captureVideoDataUrl() {
       const vw = video.videoWidth || 320;
       const vh = video.videoHeight || 240;
-      const maxDim = 360;
+      const maxDim = 320;
       const scale = Math.min(maxDim / vw, maxDim / vh, 1);
       canvas.width = Math.max(1, Math.round(vw * scale));
       canvas.height = Math.max(1, Math.round(vh * scale));
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/jpeg", 0.78);
+      return canvas.toDataURL("image/jpeg", 0.68);
     }
 
     async function sendOneVideoFrame() {
@@ -305,7 +316,7 @@
       if (!liveActive) return;
       await sendOneVideoFrame();
       if (liveActive) {
-        loopTimer = window.setTimeout(liveLoop, 500);
+        loopTimer = window.setTimeout(liveLoop, 150);
       }
     }
 
@@ -341,15 +352,15 @@
           audio: false,
           video: {
             facingMode: { ideal: facingMode },
-            width: { ideal: 640 },
-            height: { ideal: 480 }
+            width: { ideal: 480 },
+            height: { ideal: 360 }
           }
         });
-        video.srcObject = stream;
-        await video.play();
         preview.style.display = "none";
         placeholder.style.display = "none";
         video.style.display = "block";
+        video.srcObject = stream;
+        await video.play();
         liveActive = true;
         connPill.classList.add("live");
         connPill.textContent = "LIVE AKTIF";

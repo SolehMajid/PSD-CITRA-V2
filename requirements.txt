@@ -5,4 +5,5 @@ Pillow==11.3.0
 qrcode==8.2
 tensorflow==2.20.0
 keras==3.10.0
+ultralytics
 gunicorn; sys_platform != "win32"

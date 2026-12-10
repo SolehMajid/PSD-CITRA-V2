@@ -124,6 +124,14 @@
       transition: border-color .2s, box-shadow .2s;
     }
     .video-frame video, .video-frame img { width: 100%; height: 100%; }
+    .bbox-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 2;
+    }
     .video-frame video { object-fit: cover; display: none; }
     .video-frame img {
       width: auto;
@@ -207,7 +215,40 @@
     }
     .led-actions { display: flex; gap: 6px; }
     .led-actions button { min-height: 32px; padding: 0 10px; font-size: .76rem; border-radius: 8px; }
-    .threshold-card, .alt-card, .qr-card { padding: 18px 20px; }
+    .threshold-card, .alt-card, .qr-card, .yolo-card { padding: 18px 20px; }
+    .yolo-card p { margin: 0 0 10px; color: #9ea9c2; font-size: .82rem; line-height: 1.5; }
+    .yolo-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      border: 1px solid #2b3857;
+      border-radius: 12px;
+      background: rgba(9, 14, 28, .7);
+      font-size: .84rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .yolo-toggle-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: #4263df;
+      cursor: pointer;
+    }
+    .yolo-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .yolo-actions button { min-height: 38px; padding: 0 10px; font-size: .78rem; }
+    .yolo-state {
+      margin: 10px 0 0;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid #283552;
+      background: #0a1020;
+      color: #c5d1ec;
+      font-size: .76rem;
+      line-height: 1.45;
+    }
     .qr-head {
       display: flex;
       flex-wrap: wrap;
@@ -315,6 +356,7 @@
         <div class="video-frame" id="videoFrame">
           <video id="camera" autoplay playsinline muted></video>
           <img id="preview" alt="Pratinjau foto yang diuji">
+          <canvas class="bbox-overlay" id="bboxOverlay" aria-hidden="true"></canvas>
           <div class="placeholder" id="placeholder">Sambungkan Wi-Fi laptop ke <strong>ShoeSense-CAM</strong> (atau Wi-Fi kelas yang sama), lalu klik <strong>Mulai Live ESP32</strong> atau <strong>Ambil Foto &amp; Prediksi dari ESP32</strong>.</div>
           <span class="frame-label" id="frameLabel">ESP32-CAM SIAP</span>
         </div>
@@ -391,6 +433,23 @@
             <p class="qr-hint" id="mobileQrHint">Scan QR dengan kamera HP. Hasil deteksi dari HP akan otomatis tampil di layar ini.</p>
           </div>
         </section>
+
+        <section class="card yolo-card" aria-label="Mode Auto YOLO Deteksi Manusia">
+          <div class="qr-head">
+            <h2 class="section-heading">Mode Auto YOLO (Manusia)</h2>
+            <span class="conn-pill" id="autoYoloBadge">Nonaktif</span>
+          </div>
+          <p>Saat manusia ada, deteksi sepatu dijeda. Saat manusia pergi, sistem otomatis capture, cek sepatu, dan memutar suara <strong>"Perbaiki sepatunya" 3x</strong> jika berantakan (Opsi B).</p>
+          <label class="yolo-toggle-row" for="autoYoloToggle">
+            <span>Aktifkan Deteksi Manusia (YOLOv8)</span>
+            <input id="autoYoloToggle" type="checkbox">
+          </label>
+          <div class="yolo-actions">
+            <button class="secondary" id="autoYoloCheckNowButton" type="button" disabled>Cek Sepatu Sekarang</button>
+            <button class="secondary" id="testVoiceButton" type="button">Tes Suara</button>
+          </div>
+          <p class="yolo-state" id="autoYoloStateText">Aktifkan toggle di atas lalu jalankan Kamera Laptop atau Kamera HP (QR).</p>
+        </section>
       </aside>
     </div>
   </main>
@@ -401,6 +460,8 @@
     const preview = document.getElementById("preview");
     const placeholder = document.getElementById("placeholder");
     const frame = document.getElementById("videoFrame");
+    const bboxOverlay = document.getElementById("bboxOverlay");
+    const bboxCtx = bboxOverlay.getContext("2d");
     const frameLabel = document.getElementById("frameLabel");
     const startButton = document.getElementById("startButton");
     const stopButton = document.getElementById("stopButton");
@@ -467,7 +528,7 @@
       oscillator.stop(audioContext.currentTime + 0.23);
     }
 
-    function updateWarning(probabilityValue) {
+    function updateWarning(probabilityValue, suppressBeep = false) {
       const warning = probabilityValue >= Number(threshold.value) / 100;
       statusCard.classList.toggle("warning", warning);
       statusCard.classList.toggle("safe", !warning);
@@ -476,6 +537,13 @@
       statusTitle.textContent = warning
         ? "PERINGATAN: SEPATU BERANTAKAN!"
         : "AMAN: SEPATU RAPI";
+
+      if (suppressBeep) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        isWarning = warning;
+        return;
+      }
 
       if (warning && !isWarning) {
         if ("vibrate" in navigator) navigator.vibrate([250, 120, 250]);
@@ -490,14 +558,14 @@
       isWarning = warning;
     }
 
-    function displayResult(result) {
+    function displayResult(result, options = {}) {
       const value = Number(result.prob_berantakan);
       if (!Number.isFinite(value)) throw new Error("Respons model tidak memuat probabilitas yang valid.");
       const percent = Math.max(0, Math.min(100, value * 100));
       probability.textContent = percent.toFixed(1) + "%";
       meterFill.style.width = percent + "%";
       meter.setAttribute("aria-valuenow", percent.toFixed(1));
-      updateWarning(value);
+      updateWarning(value, Boolean(options.suppressBeep));
       if (result.led_state === "on" || result.led_state === "off") {
         ledStatusText.textContent = result.led_state.toUpperCase();
       }
@@ -790,7 +858,11 @@
       requestInFlight = true;
       try {
         const imageData = drawFrameAtModelSize(camera, camera.videoWidth, camera.videoHeight);
-        await sendImage(imageData);
+        if (autoYoloEnabled) {
+          await analyzeFrameWithAutoYolo(imageData);
+        } else {
+          await sendImage(imageData);
+        }
       } catch (error) {
         showError(error.message);
       } finally {
@@ -809,6 +881,7 @@
         frameLabel.textContent = "ESP32-CAM SIAP";
         placeholder.style.display = "block";
       }
+      clearPersonBoxes();
       startButton.disabled = false;
       stopButton.disabled = true;
     }
@@ -952,6 +1025,362 @@
       }
     }
 
+    const autoYoloBadge = document.getElementById("autoYoloBadge");
+    const autoYoloToggle = document.getElementById("autoYoloToggle");
+    const autoYoloCheckNowButton = document.getElementById("autoYoloCheckNowButton");
+    const testVoiceButton = document.getElementById("testVoiceButton");
+    const autoYoloStateText = document.getElementById("autoYoloStateText");
+
+    const PERSON_ABSENT_DEBOUNCE_MS = 2500;
+    const AUTO_RECHECK_DELAY_MS = 5000;
+
+    let autoYoloEnabled = false;
+    let autoYoloState = "STANDBY"; // STANDBY | PERSON_PRESENT | CHECKING | ALERTING | WAITING_RECHECK
+    let personAbsentSince = null;
+    let autoRecheckReadyAt = 0;
+    let autoShoeCheckInFlight = false;
+    let autoLastImageData = null;
+    let voiceRunId = 0;
+    let voiceGapTimer = null;
+
+    function setAutoYoloBadge(style, label, detailText) {
+      autoYoloBadge.classList.remove("connected", "error");
+      if (style === "connected") autoYoloBadge.classList.add("connected");
+      if (style === "error") autoYoloBadge.classList.add("error");
+      autoYoloBadge.textContent = label;
+      if (detailText) autoYoloStateText.textContent = detailText;
+    }
+
+    function cancelVoiceAlert() {
+      voiceRunId += 1;
+      if (voiceGapTimer) {
+        window.clearTimeout(voiceGapTimer);
+        voiceGapTimer = null;
+      }
+      if ("speechSynthesis" in window) {
+        try { window.speechSynthesis.cancel(); } catch {}
+      }
+    }
+
+    function speakFixShoes(times = 3, onStep = null, onDone = null) {
+      cancelVoiceAlert();
+      const runId = voiceRunId;
+      let count = 0;
+
+      function nextSpeak() {
+        if (runId !== voiceRunId) return;
+        count += 1;
+        if (onStep) onStep(count, times);
+
+        if ("speechSynthesis" in window && typeof SpeechSynthesisUtterance === "function") {
+          const utterance = new SpeechSynthesisUtterance("Perbaiki sepatunya");
+          utterance.lang = "id-ID";
+          utterance.rate = 0.95;
+          utterance.pitch = 1.0;
+          utterance.onend = () => {
+            if (runId !== voiceRunId) return;
+            if (count < times) {
+              voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+            } else if (onDone) {
+              onDone();
+            }
+          };
+          utterance.onerror = () => {
+            if (runId !== voiceRunId) return;
+            ensureAudioContext();
+            beep();
+            if (count < times) {
+              voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+            } else if (onDone) {
+              onDone();
+            }
+          };
+          window.speechSynthesis.speak(utterance);
+        } else {
+          ensureAudioContext();
+          beep();
+          if (count < times) {
+            voiceGapTimer = window.setTimeout(nextSpeak, 1100);
+          } else if (onDone) {
+            onDone();
+          }
+        }
+      }
+
+      nextSpeak();
+    }
+
+    async function runAutoShoeCheck(imageData) {
+      if (!imageData || autoShoeCheckInFlight || !autoYoloEnabled) return;
+      autoShoeCheckInFlight = true;
+      autoYoloState = "CHECKING";
+      setAutoYoloBadge("idle", "Cek Sepatu…", "Manusia tidak terdeteksi — mengambil foto & memeriksa kerapian sepatu (MobileNetV2)…");
+      try {
+        const response = await fetch("/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: imageData })
+        });
+        const result = await parseJsonResponse(response);
+        if (!response.ok || result.status !== "success") {
+          throw new Error(result.error || "Prediksi sepatu gagal.");
+        }
+        if (!autoYoloEnabled || autoYoloState === "PERSON_PRESENT") return;
+
+        displayResult(result, { suppressBeep: true });
+        const probMessy = Number(result.prob_berantakan);
+        const isMessy = probMessy >= Number(threshold.value) / 100;
+
+        if (!isMessy) {
+          autoYoloState = "STANDBY";
+          personAbsentSince = null;
+          setAutoYoloBadge(
+            "connected",
+            "STANDBY (RAPI)",
+            "Sepatu terdeteksi RAPI. Sistem kembali STANDBY menunggu manusia berikutnya."
+          );
+          message.textContent = "Auto YOLO: Sepatu RAPI — kembali STANDBY.";
+        } else {
+          autoYoloState = "ALERTING";
+          message.textContent = "Auto YOLO: Sepatu BERANTAKAN! Memutar notifikasi suara 3x…";
+          speakFixShoes(
+            3,
+            (step, total) => {
+              if (!autoYoloEnabled || autoYoloState !== "ALERTING") return;
+              setAutoYoloBadge(
+                "error",
+                `Suara ${step}/${total}`,
+                `Sepatu BERANTAKAN! Memutar suara "Perbaiki sepatunya" (${step}/${total})…`
+              );
+            },
+            () => {
+              if (!autoYoloEnabled || autoYoloState !== "ALERTING") return;
+              autoYoloState = "WAITING_RECHECK";
+              autoRecheckReadyAt = Date.now() + AUTO_RECHECK_DELAY_MS;
+              setAutoYoloBadge(
+                "error",
+                "Cek Ulang 5 dtk",
+                "Suara 3x selesai. Akan memeriksa ulang sepatu dalam 5 detik (atau berhenti jika manusia datang)."
+              );
+            }
+          );
+        }
+      } catch (error) {
+        if (autoYoloEnabled) {
+          autoYoloState = "STANDBY";
+          setAutoYoloBadge("error", "Error Cek", "Gagal memeriksa sepatu: " + error.message);
+          showError(error.message);
+        }
+      } finally {
+        autoShoeCheckInFlight = false;
+      }
+    }
+
+    function clearPersonBoxes() {
+      bboxOverlay.width = frame.clientWidth || 1;
+      bboxOverlay.height = frame.clientHeight || 1;
+      bboxCtx.clearRect(0, 0, bboxOverlay.width, bboxOverlay.height);
+    }
+
+    function drawPersonBoxes(boxes) {
+      const fw = frame.clientWidth || 1;
+      const fh = frame.clientHeight || 1;
+      bboxOverlay.width = fw;
+      bboxOverlay.height = fh;
+      bboxCtx.clearRect(0, 0, fw, fh);
+
+      if (!autoYoloEnabled || !Array.isArray(boxes) || boxes.length === 0) return;
+
+      let offsetX = 0;
+      let offsetY = 0;
+      let drawW = fw;
+      let drawH = fh;
+
+      if (camera.style.display === "block" && camera.videoWidth > 0 && camera.videoHeight > 0) {
+        const scale = Math.max(fw / camera.videoWidth, fh / camera.videoHeight);
+        drawW = camera.videoWidth * scale;
+        drawH = camera.videoHeight * scale;
+        offsetX = (fw - drawW) / 2;
+        offsetY = (fh - drawH) / 2;
+      } else if (preview.style.display === "block") {
+        const frameRect = frame.getBoundingClientRect();
+        const imgRect = preview.getBoundingClientRect();
+        if (imgRect.width > 0 && imgRect.height > 0) {
+          offsetX = imgRect.left - frameRect.left;
+          offsetY = imgRect.top - frameRect.top;
+          drawW = imgRect.width;
+          drawH = imgRect.height;
+        }
+      }
+
+      bboxCtx.lineWidth = 3;
+      bboxCtx.font = "700 13px Inter, system-ui, sans-serif";
+
+      for (const box of boxes) {
+        const x1 = offsetX + Number(box.x1) * drawW;
+        const y1 = offsetY + Number(box.y1) * drawH;
+        const x2 = offsetX + Number(box.x2) * drawW;
+        const y2 = offsetY + Number(box.y2) * drawH;
+        const bw = Math.max(4, x2 - x1);
+        const bh = Math.max(4, y2 - y1);
+
+        bboxCtx.strokeStyle = "#38e8a6";
+        bboxCtx.fillStyle = "rgba(56, 232, 166, 0.12)";
+        bboxCtx.fillRect(x1, y1, bw, bh);
+        bboxCtx.strokeRect(x1, y1, bw, bh);
+
+        const confPct = Math.round((Number(box.conf) || 0) * 100);
+        const label = `Manusia ${confPct}%`;
+        const textW = bboxCtx.measureText(label).width;
+        const tagH = 22;
+        const tagX = Math.max(4, Math.min(x1, fw - textW - 16));
+        const tagY = y1 >= tagH + 4 ? y1 - tagH - 2 : y1 + 4;
+
+        bboxCtx.fillStyle = "rgba(8, 22, 20, 0.88)";
+        bboxCtx.fillRect(tagX, tagY, textW + 14, tagH);
+        bboxCtx.strokeStyle = "#38e8a6";
+        bboxCtx.lineWidth = 1.5;
+        bboxCtx.strokeRect(tagX, tagY, textW + 14, tagH);
+        bboxCtx.fillStyle = "#7ef7c7";
+        bboxCtx.fillText(label, tagX + 7, tagY + 15);
+        bboxCtx.lineWidth = 3;
+      }
+    }
+
+    function handleAutoYoloObservation(personDetected, personCount, imageData, boxes = []) {
+      if (!autoYoloEnabled) return;
+      autoLastImageData = imageData;
+      drawPersonBoxes(personDetected ? boxes : []);
+
+      if (personDetected) {
+        if (autoYoloState === "ALERTING") {
+          cancelVoiceAlert();
+        }
+        autoYoloState = "PERSON_PRESENT";
+        personAbsentSince = null;
+        autoRecheckReadyAt = 0;
+        setAutoYoloBadge(
+          "connected",
+          `Manusia (${personCount})`,
+          `Manusia terdeteksi (${personCount}) — deteksi sepatu dijeda sampai area kosong.`
+        );
+        message.textContent = "Auto YOLO: Manusia terdeteksi — deteksi sepatu PAUSE.";
+        return;
+      }
+
+      if (autoYoloState === "PERSON_PRESENT") {
+        if (!personAbsentSince) personAbsentSince = Date.now();
+        const elapsed = Date.now() - personAbsentSince;
+        if (elapsed >= PERSON_ABSENT_DEBOUNCE_MS) {
+          personAbsentSince = null;
+          runAutoShoeCheck(imageData);
+        } else {
+          const remaining = ((PERSON_ABSENT_DEBOUNCE_MS - elapsed) / 1000).toFixed(1);
+          setAutoYoloBadge(
+            "idle",
+            `Capture ${remaining}s`,
+            `Manusia tidak terdeteksi — akan capture & cek sepatu dalam ${remaining} detik…`
+          );
+        }
+        return;
+      }
+
+      if (autoYoloState === "WAITING_RECHECK") {
+        const remainingMs = autoRecheckReadyAt - Date.now();
+        if (remainingMs <= 0) {
+          runAutoShoeCheck(imageData);
+        } else {
+          const sec = Math.ceil(remainingMs / 1000);
+          setAutoYoloBadge(
+            "error",
+            `Cek Ulang ${sec}s`,
+            `Masih berantakan — cek ulang otomatis dalam ${sec} detik (jeda jika manusia datang).`
+          );
+        }
+        return;
+      }
+
+      if (autoYoloState === "STANDBY") {
+        setAutoYoloBadge(
+          "idle",
+          "STANDBY",
+          "Area kosong (STANDBY). Menunggu manusia datang lalu pergi untuk cek sepatu."
+        );
+      }
+    }
+
+    async function analyzeFrameWithAutoYolo(imageData) {
+      const response = await fetch("/detect-person", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: imageData })
+      });
+      const result = await parseJsonResponse(response);
+      if (!response.ok || result.status !== "success") {
+        throw new Error(result.error || "Deteksi manusia (YOLO) gagal.");
+      }
+      handleAutoYoloObservation(
+        Boolean(result.person_detected),
+        Number(result.person_count || 0),
+        imageData,
+        result.boxes || []
+      );
+    }
+
+    async function syncMobileSessionAutoMode() {
+      if (!mobileQrSessionId) return;
+      try {
+        await fetch(`/mobile-cam/${encodeURIComponent(mobileQrSessionId)}/mode`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_person_mode: autoYoloEnabled })
+        });
+      } catch {}
+    }
+
+    autoYoloToggle.addEventListener("change", () => {
+      autoYoloEnabled = autoYoloToggle.checked;
+      cancelVoiceAlert();
+      clearPersonBoxes();
+      personAbsentSince = null;
+      autoRecheckReadyAt = 0;
+      autoYoloState = "STANDBY";
+      autoYoloCheckNowButton.disabled = !autoYoloEnabled;
+      if (autoYoloEnabled) {
+        if (alarmTimer) window.clearInterval(alarmTimer);
+        alarmTimer = null;
+        setAutoYoloBadge(
+          "idle",
+          "STANDBY",
+          "Mode Auto YOLO aktif. Menunggu manusia terdeteksi di Kamera Laptop atau Kamera HP (QR)."
+        );
+      } else {
+        setAutoYoloBadge(
+          "idle",
+          "Nonaktif",
+          "Mode Auto YOLO nonaktif. Deteksi berjalan secara normal."
+        );
+      }
+      syncMobileSessionAutoMode();
+    });
+
+    autoYoloCheckNowButton.addEventListener("click", () => {
+      if (!autoYoloEnabled) return;
+      if (stream && camera.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        const img = drawFrameAtModelSize(camera, camera.videoWidth, camera.videoHeight);
+        runAutoShoeCheck(img);
+      } else if (autoLastImageData) {
+        runAutoShoeCheck(autoLastImageData);
+      } else {
+        showError("Belum ada frame kamera yang tersedia. Jalankan Kamera Laptop atau Kamera HP (QR) terlebih dahulu.");
+      }
+    });
+
+    testVoiceButton.addEventListener("click", () => {
+      ensureAudioContext();
+      speakFixShoes(1);
+    });
+
     async function pollMobileQrSession() {
       if (!mobileQrSessionId) return;
       const currentSession = mobileQrSessionId;
@@ -971,8 +1400,17 @@
           mobileQrLastSeq = Number(result.frame_seq) || mobileQrLastSeq;
           if (!esp32LiveActive && !stream) {
             if (result.latest.image) showMobileCameraImage(result.latest.image);
-            displayResult(result.latest);
-            message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR).`;
+            if (autoYoloEnabled && result.latest.auto_person_mode) {
+              handleAutoYoloObservation(
+                Boolean(result.latest.person_detected),
+                Number(result.latest.person_count || 0),
+                result.latest.image,
+                result.latest.boxes || []
+              );
+            } else if (Number.isFinite(Number(result.latest.prob_berantakan))) {
+              displayResult(result.latest);
+              message.textContent = `Frame #${mobileQrLastSeq} diterima dari Kamera HP (QR).`;
+            }
           }
         }
       } catch (error) {
@@ -980,7 +1418,7 @@
         setMobileQrBadge("error", "Sesi Terputus");
       }
       if (mobileQrSessionId === currentSession) {
-        mobileQrPollTimer = window.setTimeout(pollMobileQrSession, 500);
+        mobileQrPollTimer = window.setTimeout(pollMobileQrSession, 180);
       }
     }
 
@@ -1005,6 +1443,9 @@
           ? "HTTPS aktif — kamera live HP siap digunakan langsung setelah scan QR."
           : "Mode HTTP: di HP gunakan tombol 'Ambil Foto (Kamera Bawaan)' atau jalankan server via HTTPS untuk kamera live.";
         message.textContent = "QR Kamera HP siap. Scan QR menggunakan kamera ponsel.";
+        if (autoYoloEnabled) {
+          await syncMobileSessionAutoMode();
+        }
         pollMobileQrSession();
       } catch (error) {
         startMobileQrButton.disabled = false;
@@ -1042,6 +1483,7 @@
       stopCamera();
       stopEsp32Live(false);
       stopMobileQrSession(false);
+      cancelVoiceAlert();
       if (alarmTimer) window.clearInterval(alarmTimer);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     });
