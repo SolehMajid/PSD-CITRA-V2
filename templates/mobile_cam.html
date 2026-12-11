@@ -547,8 +547,20 @@
         preview.style.display = "none";
         placeholder.style.display = "none";
         video.style.display = "block";
+        video.muted = true;
+        video.setAttribute("muted", "");
+        video.playsInline = true;
+        video.setAttribute("playsinline", "");
+        video.autoplay = true;
         video.srcObject = stream;
-        await video.play();
+        try {
+          await video.play();
+        } catch (playErr) {
+          // Pada beberapa browser HP (Brave/Custom Tab), user gesture bisa habis
+          // saat dialog izin kamera muncul; autoplay muted tetap menjalankan stream.
+          video.muted = true;
+          video.play().catch(() => {});
+        }
         liveActive = true;
         connPill.classList.add("live");
         connPill.textContent = "LIVE AKTIF";
