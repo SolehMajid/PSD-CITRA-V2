@@ -1,0 +1,13 @@
+dataset/
+training/
+bahan praktek psd/
+ssl/
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.git/
+.gitignore
+README.md
+features.py

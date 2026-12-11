@@ -1,0 +1,7 @@
+services:
+  shoesense:
+    build: .
+    container_name: shoesense
+    ports:
+      - "8031:8031"
+    restart: unless-stopped
