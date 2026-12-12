@@ -1,9 +1,7 @@
 FROM python:3.10-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    TF_CPP_MIN_LOG_LEVEL=2 \
-    TF_ENABLE_ONEDNN_OPTS=0
+    PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
@@ -17,4 +15,4 @@ COPY model/ ./model/
 
 EXPOSE 8031
 
-CMD ["gunicorn", "--workers", "1", "--threads", "4", "--timeout", "120", "--bind", "0.0.0.0:8031", "app:app"]
+CMD ["sh", "-c", "gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:${PORT:-8031} app:app"]

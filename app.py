@@ -20,6 +20,7 @@ from PIL import Image, ImageOps
 
 
 BASE_DIR = Path(__file__).resolve().parent
+ONNX_MODEL_PATH = BASE_DIR / "model" / "model_mobilenetv2_sepatu.onnx"
 MODEL_PATH = BASE_DIR / "model" / "model_mobilenetv2_sepatu.keras"
 META_PATH = BASE_DIR / "model" / "model_mobilenetv2_meta.json"
 DEFAULT_IMG_SIZE = (224, 224)
@@ -52,17 +53,6 @@ def _get_model_bundle():
     if _model_bundle is None:
         with _model_lock:
             if _model_bundle is None:
-                if not MODEL_PATH.is_file():
-                    raise FileNotFoundError(
-                        f"File model tidak ditemukan: {MODEL_PATH}"
-                    )
-                try:
-                    import tensorflow as tf
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "TensorFlow belum terpasang. Jalankan: pip install tensorflow"
-                    ) from exc
-
                 img_size = DEFAULT_IMG_SIZE
                 class_names = list(DEFAULT_CLASS_NAMES)
                 if META_PATH.is_file():
@@ -78,12 +68,42 @@ def _get_model_bundle():
                     if isinstance(raw_classes, list) and len(raw_classes) == 2:
                         class_names = [str(c).strip().lower() for c in raw_classes]
 
-                model = tf.keras.models.load_model(MODEL_PATH, compile=False)
-                _model_bundle = {
-                    "model": model,
-                    "img_size": img_size,
-                    "class_names": class_names,
-                }
+                if ONNX_MODEL_PATH.is_file():
+                    try:
+                        import onnxruntime as ort
+                    except ImportError as exc:
+                        raise RuntimeError(
+                            "Library 'onnxruntime' belum terpasang. Jalankan: pip install onnxruntime"
+                        ) from exc
+                    session = ort.InferenceSession(
+                        str(ONNX_MODEL_PATH), providers=["CPUExecutionProvider"]
+                    )
+                    _model_bundle = {
+                        "backend": "onnx",
+                        "session": session,
+                        "input_name": session.get_inputs()[0].name,
+                        "img_size": img_size,
+                        "class_names": class_names,
+                    }
+                elif MODEL_PATH.is_file():
+                    try:
+                        import tensorflow as tf
+                    except ImportError as exc:
+                        raise RuntimeError(
+                            "TensorFlow belum terpasang dan file ONNX tidak ditemukan. "
+                            "Jalankan: python training/convert_to_onnx.py atau pip install tensorflow"
+                        ) from exc
+                    model = tf.keras.models.load_model(MODEL_PATH, compile=False)
+                    _model_bundle = {
+                        "backend": "keras",
+                        "model": model,
+                        "img_size": img_size,
+                        "class_names": class_names,
+                    }
+                else:
+                    raise FileNotFoundError(
+                        f"File model tidak ditemukan: {ONNX_MODEL_PATH} atau {MODEL_PATH}"
+                    )
     return _model_bundle
 
 
@@ -301,7 +321,6 @@ def _set_esp32_led(base_url, led_state):
 
 def _predict_rgb_image(rgb_image):
     bundle = _get_model_bundle()
-    model = bundle["model"]
     img_size = bundle["img_size"]
     class_names = bundle["class_names"]
 
@@ -312,7 +331,12 @@ def _predict_rgb_image(rgb_image):
     batch = np.expand_dims(arr, axis=0)
 
     with _model_lock:
-        raw_output = model(batch, training=False).numpy()
+        if bundle["backend"] == "onnx":
+            raw_output = bundle["session"].run(
+                None, {bundle["input_name"]: batch}
+            )[0]
+        else:
+            raw_output = bundle["model"](batch, training=False).numpy()
 
     probs = np.asarray(raw_output, dtype=np.float64).ravel()
     if probs.size == 1:
