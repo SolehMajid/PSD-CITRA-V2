@@ -45,6 +45,13 @@ _last_esp32_led_states = {}
 _mobile_sessions_lock = threading.Lock()
 _mobile_sessions = {}
 MOBILE_SESSION_TTL_SECONDS = 3600
+_esp32_push_lock = threading.Lock()
+_esp32_push_state = {
+    "frame_seq": 0,
+    "updated_at": 0.0,
+    "latest": None,
+}
+ESP32_PUSH_ONLINE_TTL_SECONDS = 10.0
 
 
 def _get_model_bundle():
@@ -680,6 +687,130 @@ def capture_predict_esp32():
             ), 502
 
     return jsonify(status="success", **result)
+
+
+@app.post("/")
+@app.post("/esp32/push")
+def push_esp32_frame():
+    content_type = (request.content_type or "").lower()
+    image_bytes = None
+    threshold = 70.0
+    device_id = (request.headers.get("X-Device-Id") or "ESP32-CAM").strip()[:64]
+
+    if "application/json" in content_type:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or "image" not in payload:
+            return jsonify(
+                status="error", error="Payload JSON harus memiliki field 'image'."
+            ), 400
+        raw_img = payload["image"]
+        if isinstance(raw_img, str) and raw_img.startswith("data:image/"):
+            try:
+                _, encoded = raw_img.split(",", 1)
+                image_bytes = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error) as exc:
+                return jsonify(status="error", error=f"Data gambar base64 tidak valid: {exc}"), 400
+        elif isinstance(raw_img, str):
+            try:
+                image_bytes = base64.b64decode(raw_img, validate=True)
+            except (ValueError, binascii.Error) as exc:
+                return jsonify(status="error", error=f"Data gambar base64 tidak valid: {exc}"), 400
+        else:
+            return jsonify(status="error", error="Field 'image' harus berupa string."), 400
+        if "device_id" in payload and isinstance(payload["device_id"], str):
+            device_id = payload["device_id"].strip()[:64] or device_id
+        if "threshold" in payload:
+            try:
+                threshold = float(payload["threshold"])
+            except (TypeError, ValueError):
+                threshold = 70.0
+    else:
+        image_bytes = request.get_data(cache=False)
+        raw_threshold = request.headers.get("X-Threshold") or request.args.get("threshold")
+        if raw_threshold is not None:
+            try:
+                threshold = float(raw_threshold)
+            except ValueError:
+                threshold = 70.0
+
+    if not image_bytes:
+        return jsonify(status="error", error="Body gambar JPEG kosong."), 400
+    if len(image_bytes) > MAX_ESP32_IMAGE_BYTES:
+        return jsonify(status="error", error="Ukuran gambar ESP32 melebihi batas 10 MB."), 413
+
+    threshold = max(50.0, min(95.0, threshold))
+
+    try:
+        rgb_image = _decode_image_bytes(image_bytes)
+    except ValueError as exc:
+        return jsonify(status="error", error=str(exc)), 400
+
+    try:
+        class_probabilities = _predict_rgb_image(rgb_image)
+    except FileNotFoundError as exc:
+        return jsonify(status="error", error=str(exc)), 503
+    except ValueError as exc:
+        return jsonify(status="error", error=str(exc)), 400
+    except Exception as exc:
+        return jsonify(status="error", error=f"Gagal memproses prediksi: {exc}"), 500
+
+    prob_berantakan = class_probabilities["berantakan"]
+    prob_rapi = class_probabilities["rapi"]
+    warning = prob_berantakan >= threshold / 100.0
+    led_state = "on" if warning else "off"
+    now = time.time()
+    image_b64 = base64.b64encode(image_bytes).decode("ascii")
+
+    with _esp32_push_lock:
+        _esp32_push_state["frame_seq"] += 1
+        frame_seq = _esp32_push_state["frame_seq"]
+        _esp32_push_state["updated_at"] = now
+        _esp32_push_state["latest"] = {
+            "device_id": device_id,
+            "image": image_b64,
+            "prob_berantakan": prob_berantakan,
+            "prob_rapi": prob_rapi,
+            "warning": warning,
+            "led_state": led_state,
+            "timestamp": now,
+        }
+
+    return jsonify(
+        status="success",
+        frame_seq=frame_seq,
+        device_id=device_id,
+        prob_berantakan=prob_berantakan,
+        prob_rapi=prob_rapi,
+        warning=warning,
+        led_state=led_state,
+    )
+
+
+@app.get("/esp32/latest")
+def latest_esp32_push():
+    try:
+        after_seq = int(request.args.get("after", "0"))
+    except ValueError:
+        after_seq = 0
+
+    now = time.time()
+    with _esp32_push_lock:
+        frame_seq = int(_esp32_push_state["frame_seq"])
+        updated_at = float(_esp32_push_state["updated_at"])
+        latest_data = _esp32_push_state["latest"]
+        online = latest_data is not None and (now - updated_at) <= ESP32_PUSH_ONLINE_TTL_SECONDS
+        age_seconds = round(now - updated_at, 2) if updated_at > 0 else None
+        has_update = latest_data is not None and frame_seq > after_seq
+        latest = dict(latest_data) if has_update else None
+
+    return jsonify(
+        status="success",
+        online=online,
+        frame_seq=frame_seq,
+        age_seconds=age_seconds,
+        has_update=has_update,
+        latest=latest,
+    )
 
 
 @app.errorhandler(404)

@@ -990,6 +990,10 @@
     let mobileQrPollTimer = null;
     let mobileQrFallbackUsed = false;
 
+    let esp32PushLastSeq = 0;
+    let esp32PushPollTimer = null;
+    let esp32PushOnline = false;
+
     function setMobileQrBadge(state, label) {
       mobileQrBadge.classList.remove("connected", "error");
       if (state === "connected") mobileQrBadge.classList.add("connected");
@@ -1308,14 +1312,61 @@
       }
     });
 
+    async function pollEsp32PushLatest() {
+      try {
+        const response = await fetch(`/esp32/latest?after=${esp32PushLastSeq}`);
+        const result = await parseJsonResponse(response);
+        if (response.ok && result.status === "success") {
+          const isBusyWithOtherSource = Boolean(esp32LiveActive || stream || mobileQrSessionId);
+          if (result.online && !isBusyWithOtherSource) {
+            esp32PushOnline = true;
+            const seqLabel = result.frame_seq > 0 ? ` (#${result.frame_seq})` : "";
+            setEsp32Badge(
+              "connected",
+              `ESP32: Push Live${seqLabel}`,
+              `Mode Push Otomatis aktif${result.latest && result.latest.device_id ? " • ID: <strong>" + result.latest.device_id + "</strong>" : ""} • Endpoint: <code>/esp32/push</code>`
+            );
+          } else if (!result.online && esp32PushOnline && !isBusyWithOtherSource) {
+            esp32PushOnline = false;
+            setEsp32Badge(
+              "idle",
+              "ESP32: Menunggu Push…",
+              "Menunggu kiriman frame dari ESP32-CAM ke <code>/esp32/push</code> atau gunakan mode lokal di atas."
+            );
+          }
+
+          if (result.has_update && result.latest) {
+            esp32PushLastSeq = Number(result.frame_seq) || esp32PushLastSeq;
+            if (!isBusyWithOtherSource) {
+              if (result.latest.image) {
+                showEsp32Image(result.latest.image, true);
+                frameLabel.textContent = "ESP32-CAM PUSH LIVE";
+              }
+              if (Number.isFinite(Number(result.latest.prob_berantakan))) {
+                displayResult(result.latest);
+              }
+              message.textContent = result.latest.warning
+                ? `Push ESP32 (#${esp32PushLastSeq}) — Berantakan, LED ON.`
+                : `Push ESP32 (#${esp32PushLastSeq}) — Rapi, LED OFF.`;
+            }
+          }
+        }
+      } catch {
+        // Abaikan error sementara saat polling
+      }
+      esp32PushPollTimer = window.setTimeout(pollEsp32PushLatest, 400);
+    }
+
     window.addEventListener("DOMContentLoaded", () => {
       checkEsp32Status(true);
+      pollEsp32PushLatest();
     });
 
     window.addEventListener("beforeunload", () => {
       stopCamera();
       stopEsp32Live(false);
       stopMobileQrSession(false);
+      if (esp32PushPollTimer) window.clearTimeout(esp32PushPollTimer);
       cancelVoiceAlert();
       if (alarmTimer) window.clearInterval(alarmTimer);
       if (previewUrl) URL.revokeObjectURL(previewUrl);

@@ -23,6 +23,8 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <WiFiUdp.h>
@@ -47,7 +49,14 @@ static String g_apSsid;
 static String g_staSsid;
 static String g_staPass;
 static String g_mdnsHost;
+static bool g_pushEnabled = DEFAULT_PUSH_ENABLED;
+static String g_pushUrl;
+static unsigned long g_pushIntervalMs = DEFAULT_PUSH_INTERVAL_MS;
 static unsigned long g_captureCount = 0;
+static unsigned long g_pushCount = 0;
+static int g_lastPushHttpCode = 0;
+static String g_lastPushStatus = "Belum mengirim";
+static unsigned long g_lastPushMs = 0;
 static unsigned long g_lastStaRetryMs = 0;
 
 // ---------------------------------------------------------------------------
@@ -119,6 +128,11 @@ String buildStatusJson() {
   json += "\"port\":" + String(HTTP_SERVER_PORT) + ",";
   json += "\"alert_led\":" + String(g_alertLedOn ? "true" : "false") + ",";
   json += "\"capture_count\":" + String(g_captureCount) + ",";
+  json += "\"push_enabled\":" + String(g_pushEnabled ? "true" : "false") + ",";
+  json += "\"push_url\":\"" + escapeJson(g_pushUrl) + "\",";
+  json += "\"push_interval_ms\":" + String(g_pushIntervalMs) + ",";
+  json += "\"push_count\":" + String(g_pushCount) + ",";
+  json += "\"last_push_code\":" + String(g_lastPushHttpCode) + ",";
   json += "\"psram_free_kb\":" + String(ESP.getFreePsram() / 1024) + ",";
   json += "\"heap_free_kb\":" + String(ESP.getFreeHeap() / 1024);
   json += "}";
@@ -214,7 +228,11 @@ void loadSavedWiFi() {
   g_prefs.begin("shoesense", true);
   g_staSsid = g_prefs.getString("ssid", DEFAULT_STA_SSID);
   g_staPass = g_prefs.getString("pass", DEFAULT_STA_PASSWORD);
+  g_pushEnabled = g_prefs.getBool("push_on", DEFAULT_PUSH_ENABLED);
+  g_pushUrl = g_prefs.getString("push_url", DEFAULT_PUSH_URL);
+  g_pushIntervalMs = g_prefs.getULong("push_ms", DEFAULT_PUSH_INTERVAL_MS);
   g_prefs.end();
+  if (g_pushIntervalMs < 400) g_pushIntervalMs = 400;
 }
 
 void saveWiFi(const String& ssid, const String& pass) {
@@ -226,11 +244,24 @@ void saveWiFi(const String& ssid, const String& pass) {
   g_prefs.end();
 }
 
+void savePushConfig(bool enabled, const String& url, unsigned long intervalMs) {
+  g_pushEnabled = enabled;
+  g_pushUrl = url;
+  g_pushUrl.trim();
+  g_pushIntervalMs = (intervalMs < 400) ? 400 : intervalMs;
+  g_prefs.begin("shoesense", false);
+  g_prefs.putBool("push_on", g_pushEnabled);
+  g_prefs.putString("push_url", g_pushUrl);
+  g_prefs.putULong("push_ms", g_pushIntervalMs);
+  g_prefs.end();
+}
+
 void clearSavedWiFi() {
   g_staSsid = "";
   g_staPass = "";
   g_prefs.begin("shoesense", false);
-  g_prefs.clear();
+  g_prefs.remove("ssid");
+  g_prefs.remove("pass");
   g_prefs.end();
 }
 
@@ -332,6 +363,20 @@ void handleRoot() {
   html += "<input name='pass' type='password' placeholder='Password Wi-Fi' value='" + g_staPass + "'>";
   html += "<button type='submit'>Simpan & Hubungkan Wi-Fi</button></form>";
   html += "<form method='POST' action='/wifi/clear'><button class='btn-alt' type='submit'>Hapus Wi-Fi Kelas (Pakai Hotspot Saja)</button></form>";
+  html += "</div>";
+
+  html += "<div class='card'><h1>Push Mode — Kirim Otomatis ke Server Web</h1>";
+  html += "<p>Saat Wi-Fi terhubung ke internet, ESP32 otomatis mengirim foto ke URL server di bawah ini (bisa diganti kapan saja tanpa upload ulang).</p>";
+  html += "<ul>";
+  html += "<li>Status Push: <strong>" + String(g_pushEnabled ? "AKTIF" : "NONAKTIF") + "</strong> (" + g_lastPushStatus + ")</li>";
+  html += "<li>Total Terkirim: <strong>" + String(g_pushCount) + "</strong> frame</li>";
+  html += "</ul>";
+  html += "<form method='POST' action='/push'>";
+  html += "<input name='url' placeholder='https://citra3b.proyeksainsdata.my.id/esp32/push' value='" + g_pushUrl + "'>";
+  html += "<input name='interval' type='number' min='400' max='60000' step='100' placeholder='Interval kirim (ms), misal 1500' value='" + String(g_pushIntervalMs) + "'>";
+  html += "<label style='display:flex;align-items:center;gap:8px;margin-top:10px;font-size:.9rem;color:#334155'>";
+  html += "<input name='enabled' type='checkbox' value='1' style='width:auto;margin:0'" + String(g_pushEnabled ? " checked" : "") + "> Aktifkan Push Mode Otomatis</label>";
+  html += "<button type='submit'>Simpan Pengaturan Server</button></form>";
   html += "</div></body></html>";
 
   g_server.send(200, "text/html", html);
@@ -428,6 +473,99 @@ void handleWifiClear() {
   g_server.send(302, "text/plain", "Wi-Fi dihapus.");
 }
 
+void handlePushSave() {
+  String url = g_server.hasArg("url") ? g_server.arg("url") : "";
+  url.trim();
+  bool enabled = g_server.hasArg("enabled");
+  unsigned long intervalMs = g_pushIntervalMs;
+  if (g_server.hasArg("interval")) {
+    long parsed = g_server.arg("interval").toInt();
+    if (parsed >= 400 && parsed <= 60000) {
+      intervalMs = static_cast<unsigned long>(parsed);
+    }
+  }
+  if (url.length() == 0) {
+    enabled = false;
+  }
+  savePushConfig(enabled, url, intervalMs);
+  g_lastPushMs = 0;
+  g_lastPushStatus = enabled ? "Siap mengirim ke server baru" : "Dinonaktifkan";
+  g_server.sendHeader("Location", "/");
+  g_server.send(302, "text/plain", "Pengaturan Push Mode disimpan.");
+}
+
+// ---------------------------------------------------------------------------
+// Push Mode: Kirim frame JPEG otomatis ke server cloud/kampus (HTTP/HTTPS)
+// ---------------------------------------------------------------------------
+
+void pushFrameToServer() {
+  if (!g_pushEnabled || !g_cameraReady) return;
+  if (g_pushUrl.length() < 10) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) {
+    g_lastPushStatus = "Gagal ambil foto kamera";
+    return;
+  }
+
+  bool isHttps = g_pushUrl.startsWith("https://") || g_pushUrl.startsWith("HTTPS://");
+  HTTPClient http;
+  WiFiClient plainClient;
+  WiFiClientSecure secureClient;
+  bool began = false;
+
+  if (isHttps) {
+    secureClient.setInsecure();  // Izinkan HTTPS tanpa perlu menanam sertifikat CA
+    began = http.begin(secureClient, g_pushUrl);
+  } else {
+    began = http.begin(plainClient, g_pushUrl);
+  }
+
+  if (!began) {
+    esp_camera_fb_return(fb);
+    g_lastPushHttpCode = -1;
+    g_lastPushStatus = "URL server tidak valid";
+    return;
+  }
+
+  http.setTimeout(PUSH_HTTP_TIMEOUT_MS);
+  http.addHeader("Content-Type", "image/jpeg");
+  http.addHeader("X-Device-Id", g_deviceId);
+  http.addHeader("X-Threshold", String(DEFAULT_PUSH_THRESHOLD_PCT));
+
+  int httpCode = http.POST(fb->buf, fb->len);
+  size_t byteLen = fb->len;
+  esp_camera_fb_return(fb);
+
+  g_lastPushHttpCode = httpCode;
+  if (httpCode >= 200 && httpCode < 300) {
+    String body = http.getString();
+    g_pushCount++;
+    g_captureCount++;
+
+    bool wasLedOn = g_alertLedOn;
+    bool ledOn = (body.indexOf("\"led_state\":\"on\"") >= 0)
+                 || (body.indexOf("\"led_state\": \"on\"") >= 0)
+                 || (body.indexOf("\"warning\":true") >= 0)
+                 || (body.indexOf("\"warning\": true") >= 0);
+    setAlertLed(ledOn);
+    if (ledOn && !wasLedOn) {
+      beepBuzzer(2, 110);
+    }
+
+    g_lastPushStatus = String("OK (HTTP ") + httpCode + ") • LED " + (ledOn ? "ON" : "OFF");
+    Serial.printf("[PUSH] #%lu (%u bytes) -> HTTP %d | LED=%s\n",
+                  g_pushCount, (unsigned)byteLen, httpCode, ledOn ? "ON" : "OFF");
+  } else {
+    g_lastPushStatus = String("Gagal (HTTP ") + httpCode + ")";
+    Serial.printf("[PUSH] Gagal kirim ke %s -> HTTP %d (%s)\n",
+                  g_pushUrl.c_str(), httpCode, http.errorToString(httpCode).c_str());
+  }
+
+  http.end();
+}
+
 void handleOptions() {
   sendCorsHeaders();
   g_server.send(204);
@@ -441,6 +579,7 @@ void setupHttpServer() {
   g_server.on("/led", HTTP_POST, handleLed);
   g_server.on("/wifi", HTTP_POST, handleWifiSave);
   g_server.on("/wifi/clear", HTTP_POST, handleWifiClear);
+  g_server.on("/push", HTTP_POST, handlePushSave);
   g_server.onNotFound([]() {
     if (g_server.method() == HTTP_OPTIONS) {
       handleOptions();
@@ -500,9 +639,13 @@ void printStatusSerial() {
     Serial.println("Wi-Fi Kelas : Belum terhubung (gunakan Hotspot AP atau atur di http://192.168.4.1/)");
   }
   Serial.printf("Hostname    : http://%s.local\n", g_mdnsHost.c_str());
+  Serial.printf("Push Mode   : %s | URL: %s | Interval: %lu ms\n",
+                g_pushEnabled ? "AKTIF" : "NONAKTIF",
+                g_pushUrl.length() > 0 ? g_pushUrl.c_str() : "(kosong)",
+                g_pushIntervalMs);
   Serial.printf("PSRAM Free  : %u KB | Heap Free: %u KB\n",
                 ESP.getFreePsram() / 1024, ESP.getFreeHeap() / 1024);
-  Serial.println("Perintah    : 's' = status | 'w SSID PASS' = set Wi-Fi | 'r' = hapus Wi-Fi");
+  Serial.println("Perintah    : 's' = status | 'w SSID PASS' = Wi-Fi | 'p URL' = set Push URL | 'p off' = matikan Push | 'r' = hapus Wi-Fi");
   Serial.println("==================================================");
 }
 
@@ -532,6 +675,17 @@ void handleSerialCommands() {
       connectStaIfConfigured(10000);
       printStatusSerial();
     }
+  } else if (line.startsWith("p ") || line.startsWith("P ")) {
+    String url = line.substring(2);
+    url.trim();
+    if (url.equalsIgnoreCase("off")) {
+      savePushConfig(false, g_pushUrl, g_pushIntervalMs);
+      Serial.println("[PUSH] Push Mode dinonaktifkan.");
+    } else if (url.length() > 0) {
+      savePushConfig(true, url, g_pushIntervalMs);
+      Serial.printf("[PUSH] URL Push Mode disimpan: %s\n", g_pushUrl.c_str());
+    }
+    printStatusSerial();
   }
 }
 
@@ -572,12 +726,20 @@ void loop() {
   handleSerialCommands();
 
   // Jika Wi-Fi kelas tersimpan tapi terputus, coba reconnect pelan tiap 30 detik (tidak mengganggu AP Mode)
+  unsigned long now = millis();
   if (g_staSsid.length() > 0 && WiFi.status() != WL_CONNECTED) {
-    unsigned long now = millis();
     if (now - g_lastStaRetryMs >= 30000) {
       g_lastStaRetryMs = now;
       Serial.printf("[WiFi] Mencoba reconnect ke '%s'...\n", g_staSsid.c_str());
       WiFi.begin(g_staSsid.c_str(), g_staPass.c_str());
+    }
+  }
+
+  // Push Mode: kirim foto otomatis ke server sesuai interval jika Wi-Fi terhubung
+  if (g_pushEnabled && g_cameraReady && g_pushUrl.length() >= 10 && WiFi.status() == WL_CONNECTED) {
+    if (g_lastPushMs == 0 || (now - g_lastPushMs) >= g_pushIntervalMs) {
+      g_lastPushMs = now;
+      pushFrameToServer();
     }
   }
 

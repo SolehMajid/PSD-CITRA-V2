@@ -28,11 +28,20 @@
 #define AP_APPEND_MAC_SUFFIX   false               // Ubah true jika ada >1 ESP32 agar SSID unik (mis. ShoeSense-CAM-A1B2)
 #define AP_PASSWORD            "shoesense"         // Minimal 8 karakter (kosongkan "" untuk open Wi-Fi)
 
-// 4. Wi-Fi Ruangan/Kelas Opsional (STA Mode)
-//    Boleh dikosongkan! Wi-Fi kelas juga bisa diatur kapan saja lewat browser di http://192.168.4.1/
-//    (tersimpan permanen di memori NVS ESP32 tanpa perlu upload ulang).
+// 4. Wi-Fi Ruangan/Kelas atau Hotspot HP (STA Mode — wajib 2.4 GHz & ada internet untuk Push Mode)
+//    Boleh dikosongkan dan diatur lewat browser di http://192.168.4.1/ (tersimpan permanen di NVS),
+//    atau langsung diisi di sini agar otomatis konek begitu power dinyalakan.
 #define DEFAULT_STA_SSID       ""
 #define DEFAULT_STA_PASSWORD   ""
+
+// 4b. Push Mode ke Server Web/Cloud (otomatis kirim foto ke server begitu Wi-Fi terhubung)
+//     URL server & interval bisa diubah kapan saja lewat browser di http://192.168.4.1/
+//     tanpa perlu upload ulang lewat Arduino IDE!
+#define DEFAULT_PUSH_ENABLED       true
+#define DEFAULT_PUSH_URL           "https://citra3b.proyeksainsdata.my.id/esp32/push"
+#define DEFAULT_PUSH_INTERVAL_MS   1500            // Kirim foto setiap 1,5 detik (minimal 400 ms)
+#define DEFAULT_PUSH_THRESHOLD_PCT 70              // Ambang peringatan berantakan (%)
+#define PUSH_HTTP_TIMEOUT_MS       6000            // Timeout kirim ke server (ms)
 
 // 5. Pengaturan Kamera
 #define CAMERA_FLIP_VERTICAL   false               // Ubah true jika gambar terbalik atas-bawah
